@@ -924,7 +924,6 @@ try {
   await client.connectAndEnsureApp({
     appId: 'io.jetpack.media-converter',
     daemonPort: 9470,
-    downloadUrl: 'https://github.com/jetpack-desktop/releases/releases/latest',
     posterUrl: 'https://example.com/media-converter-poster.webp',
     onDaemonReconnect: (reconnectedClient) => {
       console.log('JetPack daemon started and connected:', reconnectedClient.getAppId());
@@ -1178,7 +1177,7 @@ export interface ConnectAndEnsureAppOptions {
   pairingPollIntervalMs?: number;     // Default: 1500
   pairingTimeoutMs?: number;          // Default: 60000
   disableAutoDeepLink?: boolean;      // Default: false
-  downloadUrl?: string;               // HTTPS download link surfaced on DAEMON_NOT_RUNNING
+  downloadUrl?: string;               // Deprecated, ignored: the SDK always uses DEFAULT_JETPACK_DOWNLOAD_URL
   posterUrl?: string;                 // Safe poster URL shown in the blocking install-gate overlay
   installBanner?: boolean | JetPackInstallBannerOptions; // Default: enabled on DAEMON_NOT_RUNNING
   autoReconnectOnDaemonStart?: boolean; // Background /health polling in DOM (default: true)
@@ -1220,7 +1219,7 @@ export interface JetPackControlBarOptions {
   appName?: string;
   env?: JetPackEnvironmentName;        // Shows a visible DEV badge when 'dev'
   controlCenterUrl?: string;           // Default: http://127.0.0.1:<daemonPort>/#apps
-  downloadUrl?: string;                // Optional HTTPS download link for Error state
+  downloadUrl?: string;                // Deprecated, ignored: Error state always links to DEFAULT_JETPACK_DOWNLOAD_URL
   posterUrl?: string;                  // Safe poster URL for blocking install-gate overlay
   installBanner?: boolean | JetPackInstallBannerOptions; // Set false to disable overlay
   logoUrl?: string;                    // Overrides built-in JetPack SVG icon
@@ -1253,9 +1252,9 @@ The single context-aware primary action button in `JetPackControlBar` adapts aut
 | `updateOptions` | `(partial: Partial<JetPackControlBarOptions>) => void` | Updates bar and install-banner options live and refreshes rendered text/links/poster. |
 | `setLanguage` | `(language?: string \| null) => void` | Switches Shadow-DOM bar, modal, and install-gate strings live between `'en'` and `'uk'` (falling back to `'en'`). |
 | `setInstallBannerOptions` | `(installBanner: boolean \| JetPackInstallBannerOptions) => void` | Enables, disables (`false`), or updates the blocking install-gate overlay (`posterUrl` / `message`). |
-| `setStatus` | `(status: ControlBarWorkerStatus, detail?: string, options?: { downloadUrl?: string }) => void` | Updates the live status pill, optional `'Stopped'` status note or `'Error'` detail tooltip, switches the unified action button between **`Launch`** and **`Stop`**, renders a sanitized `https://` `"Download JetPack"` link when in `'Error'` state, and attaches/detaches the blocking install-gate overlay with a curved dashed SVG arrow pointing to `"Download JetPack"`. |
+| `setStatus` | `(status: ControlBarWorkerStatus, detail?: string, options?: { downloadUrl?: string }) => void` | Updates the live status pill, optional `'Stopped'` status note or `'Error'` detail tooltip, switches the unified action button between **`Launch`** and **`Stop`**, renders the `"Download JetPack"` link (always the official `DEFAULT_JETPACK_DOWNLOAD_URL`; custom `downloadUrl` values are ignored) when in `'Error'` state, and attaches/detaches the blocking install-gate overlay with a curved dashed SVG arrow pointing to `"Download JetPack"`. |
 | `getStatus` | `() => ControlBarWorkerStatus` | Returns the current status (`'Connecting'`, `'Running'`, `'Stopped'`, or `'Error'`). |
-| `isInstallBannerVisible` | `() => boolean` | Returns `true` when the blocking install-gate overlay is currently visible (`status === 'Error'`, valid `downloadUrl`, and `installBanner !== false`). |
+| `isInstallBannerVisible` | `() => boolean` | Returns `true` when the blocking install-gate overlay is currently visible (`status === 'Error'` and `installBanner !== false`). |
 | `setAppName` / `setControlCenterUrl` | `(value: string) => void` | Updates the displayed app name or `"Control Center"` destination URL. |
 | `triggerLaunch` | `() => Promise<boolean>` | Invokes `onLaunch()` (or fallback `onRelaunch()`) when `status === 'Stopped'` and transitions the bar back to `'Running'` on success. |
 | `triggerRelaunch` | `() => Promise<boolean>` | Backwards-compatible alias forwarding directly to `triggerLaunch()`. |
@@ -1380,11 +1379,11 @@ export type StreamCallback<TOpcode extends string = string, TPayload = unknown> 
 
 ### `JetPackClientError` & Codes
 
-`JetPackClientError` exposes `readonly code: JetPackClientErrorCode` and `readonly downloadUrl?: string` (populated on `DAEMON_NOT_RUNNING`, defaulting to `DEFAULT_JETPACK_DOWNLOAD_URL = 'https://github.com/jetpack-desktop/releases/releases/latest'`).
+`JetPackClientError` exposes `readonly code: JetPackClientErrorCode` and `readonly downloadUrl?: string` (populated on `DAEMON_NOT_RUNNING`, always equal to `DEFAULT_JETPACK_DOWNLOAD_URL = 'https://github.com/jetpack-desktop/releases/releases/latest'`).
 
 | Code | Cause |
 | :--- | :--- |
-| `DAEMON_NOT_RUNNING` | `GET /health` timed out, failed to connect, or returned non-OK before pairing/WebSocket handshake. `err.downloadUrl` contains the sanitized `https://` JetPack installer link. |
+| `DAEMON_NOT_RUNNING` | `GET /health` timed out, failed to connect, or returned non-OK before pairing/WebSocket handshake. `err.downloadUrl` is always the official JetPack releases link. |
 | `NOT_CONNECTED` | `request()` or `stopApp()` called before `connectAndEnsureApp()` succeeded. |
 | `CLIENT_CLOSED` | `request()` or `stopApp()` called after `close()`, or `close()` invoked while a request was in flight. |
 | `PAIRING_TIMEOUT` | User did not approve `jetpack://pair` within `pairingTimeoutMs`. |

@@ -32,7 +32,6 @@ try {
   await client.connectAndEnsureApp({
     appId: 'io.jetpack.media-converter',
     daemonPort: 9470,
-    downloadUrl: 'https://github.com/jetpack-desktop/releases/releases/latest',
     posterUrl: 'https://example.com/media-converter-poster.webp',
     onDaemonReconnect: (reconnectedClient) => {
       console.log('JetPack daemon started and connected:', reconnectedClient.getAppId());
