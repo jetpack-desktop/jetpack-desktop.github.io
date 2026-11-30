@@ -77,6 +77,7 @@ Where `frame_len = 4 + N + M`. This allows Python workers (`memoryview`) and Rus
 | :--- | :--- | :--- |
 | `hardware.get_profile` | `hardware.profile` | Empty -> `HardwareProfile` (MsgPack) |
 | `catalog.get` | `catalog.ok` | Empty -> `CatalogAppEntry[]` (MsgPack) |
+| `catalog.estimate_sizes` | `catalog.estimate_sizes.ok`, `app.error` | `CatalogEstimateSizesRequest` (`app_ids?`) -> `CatalogEstimateSizesResponse` (`estimates[]` with `install_download_bytes`, `cached_reused_bytes`, `models_total_bytes`, `models[]`) |
 | `app.list` | `app.list.ok` | Empty -> `AppInfo[]` (MsgPack) |
 | `app.pull` | `app.pull.progress`, `app.pull.ok`, `app.error` | `AppPullRequest` -> Progress / OK (updating an existing app rejects `APP_IS_RUNNING` if active, swaps in the new version, cleans superseded version folders under `<apps_dir>/<app_id>/`, and preserves `<appdata_root>/<app_id>` and mounted host folders) |
 | `app.launch` | `app.launch.progress`, `app.launch.ok`, `app.error` | `AppLaunchRequest` -> `AppLaunchProgressFrame` (`stage`, `message`, `percent?`, `downloaded_bytes`, `total_bytes`) / `job_id` |
@@ -85,9 +86,11 @@ Where `frame_len = 4 + N + M`. This allows Python workers (`memoryview`) and Rus
 | `app.uninstall` | `app.uninstall.ok`, `app.error` | `AppUninstallRequest` (`app_id`, `remove_cache`) -> `AppUninstallOkResponse` (`app_id`, `removed_app_dirs`, `cleared_appdata`, `reset_volumes`; Control Center origin only; rejects `APP_IS_RUNNING`) |
 | `app.terminate` | `app.terminate.ok`, `app.error` | `AppTerminateRequest` -> OK |
 | `client.list` / `client.revoke` | `client.list.ok` / `client.revoke.ok` | Client management |
-| `settings.get` / `settings.set` | `settings.get.ok` / `settings.ok` | `DaemonSettings` (`developer_mode`, `open_in_app_window`, `open_dashboard_on_startup`, `daemon_version`, `appdata_dir`); `settings.set` accepts optional `reset_appdata_dir: bool` (loopback only) |
+| `settings.get` / `settings.set` | `settings.get.ok` / `settings.ok` | `DaemonSettings` (`developer_mode`, `open_in_app_window`, `open_dashboard_on_startup`, `daemon_version`, `appdata_dir`, `language`); `settings.set` accepts optional `reset_appdata_dir: bool` and `language` (`"en"` / `"uk"`) (loopback only) |
 | `settings.pick_appdata_dir` | `settings.ok`, `app.error` | Loopback-only (`127.0.0.1` / `localhost`). Opens native main-thread OS folder picker (`rfd`), creates and persists `appdata_dir`, and returns updated `DaemonSettings` |
-| `ui.open_url` | `ui.open_url.ok`, `app.error` | `UiOpenUrlRequest` -> `UiOpenUrlOkResponse` (loopback origins & loopback HTTP targets only) |
+| `ui.open_url` | `ui.open_url.ok`, `app.error` | `UiOpenUrlRequest` -> `UiOpenUrlOkResponse` (`opened_in_app_window`; loopback origins opening loopback HTTP targets or exact `SignedAppCatalog` `launch_url` external `https://` targets with `?lang=<code>` propagation in dedicated `wry` windows or browser tabs) |
+| `diagnostics.export` | `diagnostics.export.ok`, `app.error` | `DiagnosticsExportRequest` -> binary `[4B LE meta_len][MsgPack DiagnosticsExportMeta][raw .zip bytes]` redacted bundle (loopback only) |
+| `diagnostics.send` | `diagnostics.send.ok`, `app.error` | `DiagnosticsSendRequest` -> `DiagnosticsSendOkResponse` (`status_code`, `endpoint`, `redactions_applied`, `sent_bytes`) to configured `[diagnostics].report_url` |
 | `update.check` | `update.status`, `app.error` | Empty -> `UpdateStatusResponse` |
 | `update.apply` | `update.progress`, `update.restarting`, `app.error` | `UpdateApplyRequest` -> Progress / Restarting (Control Center origin only) |
 | `logs.subscribe` | `logs.subscribe.ok`, `logs.entry`, `app.error` | `LogsSubscribeRequest?` -> Replays bounded 200-entry redacted buffer and streams live `LogEntryFrame` (`timestamp_ms`, `level`, `source`, `message`); rejects with `DEV_MODE_REQUIRED` unless `developer_mode == true` and cancels active streams immediately if `settings.set` disables Developer Mode |

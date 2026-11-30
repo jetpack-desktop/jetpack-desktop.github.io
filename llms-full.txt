@@ -282,6 +282,169 @@ Before connecting an external web app or publishing workers, you can verify the 
 ---
 
 ---
+url: https://jetpack-desktop.github.io/guide/translations.md
+description: >-
+  Localize JetPack desktop apps and Control Center with English-first fallbacks,
+  createI18n, JETPACK_LANG in Python workers, jetpack i18n CLI commands, and the
+  add-translations Agent Skill.
+---
+
+# Translations & Internationalization (i18n)
+
+JetPack provides first-class, zero-dependency internationalization across the native daemon (`jetpack-daemon`), Control Center (`http://127.0.0.1:9470`), the `@jetpack-desktop/client` frontend SDK, sandboxed Python workers (`jetpack_sdk`), and standalone applications.
+
+By design, **English (`"en"`) is always the default and universal fallback language**:
+
+* Fresh installations default to `"en"`.
+* Supported native platform locales currently include **English (`en`)** and **Ukrainian (`uk`)**.
+* If an application does not support the user's selected daemon language, it automatically falls back to `"en"` without broken keys, raw placeholders, or runtime errors.
+
+***
+
+## 1. How Language Selection & Propagation Works
+
+Users pick their preferred language in Control Center under **My Hardware & Security (`#security`) → Language**.
+
+When the user switches the language:
+
+1. **Daemon Persistence & Live Tray Refresh**: Control Center invokes `client.set_language(lang)` over the encrypted WebSocket control plane (`settings.set`). `jetpack-daemon` persists `language` in encrypted `paired_clients.db` and immediately rebuilds the live OS tray menu (`TrayEvent::LanguageChanged`) and native `rfd` / `wry` dialogs/titles—no restart required.
+2. **Launch URL Propagation (`?lang=`)**: Every app opened from Control Center, the OS tray **Launch / Open** menu, or `ui.open_url` appends `?lang=<active_language>` to the destination URL (preserving existing query parameters and URL fragments). For external `https://` `launch_url` catalog entries, `SignedAppCatalog` origin validation still permits appending a validated `?lang=` query parameter without invalidating Ed25519 signatures.
+3. **WASM & `@jetpack-desktop/client` Resolution**: Inside any frontend using `JetPackAppClient.connectAndEnsureApp()`, the active language resolves deterministically in order:
+   1. Explicit `controlBar.language` override (if provided)
+   2. URL query parameter `?lang=<code>` (normalized, e.g. `uk-UA` → `uk`)
+   3. `DaemonSettings.language` returned by `settings.get`
+   4. Default fallback `'en'`
+4. **Worker Environment Injection (`JETPACK_LANG`)**: Before entering the OS kernel sandbox (`AppContainer` on Windows, `Seatbelt` on macOS, `bwrap` + Landlock on Linux), `jetpack-daemon` injects `JETPACK_LANG=<language>` into the worker process environment, overriding any static manifest `execution.env` entry. Inside Python workers, read `client.language`.
+
+***
+
+## 2. Managing Translation Catalogs with `jetpack i18n`
+
+The console `jetpack` CLI manages flat JSON translation catalogs under `locales/` in pure Rust (zero Node or Python runtime dependencies across `windows/amd64`, `darwin/arm64`, and `linux/amd64`).
+
+### Quick Start Commands
+
+```bash
+# 1. Create canonical base catalog locales/en.json
+jetpack i18n init .
+
+# 2. Add a secondary locale seeded cleanly from locales/en.json
+jetpack i18n add uk .
+
+# 3. Validate JSON structure, key parity, orphan keys, and {placeholder} tokens
+jetpack i18n check . --strict
+
+# 4. Sync secondary catalogs when en.json adds/removes keys (--prune drops stale keys)
+jetpack i18n sync . --prune
+```
+
+### Scaffolding & `npm` Scripts
+
+Every new project created with `jetpack init` (or `jetpack-daemon --init-app`, or the `scaffold_app` MCP tool) includes:
+
+* `.agents/skills/add-translations/SKILL.md` — Step-by-step Agent Skill workflow for adding new languages safely.
+* `package.json` cross-platform scripts:
+  * `npm run i18n:check` → `jetpack i18n check .`
+  * `npm run i18n:sync` → `jetpack i18n sync .`
+* In `--template fullstack`: starter `locales/en.json`, `"resolveJsonModule": true` in `tsconfig.json`, and `src/main.ts` pre-wired with `createI18n` + `client.onLanguageChanged(...)`.
+
+### Catalog Format Rules
+
+* `locales/en.json` is the **canonical source of truth**.
+* Each `locales/<lang>.json` file MUST be a flat JSON object mapping non-empty string keys to string values (`Record<string, string>`). Nested objects, arrays, numbers, and `null` values fail `jetpack i18n check`.
+* `<lang>` is validated and normalized to its lowercase ASCII primary BCP-47 subtag (e.g. `uk-UA` → `uk`). Path separators (`/`), `..`, control characters, and overly long tags are rejected.
+* `{placeholder}` tokens (for example `{count}`, `{error}`) MUST match identically between `en.json` and every secondary catalog.
+* Never place translation catalogs under `.agents/` or `.cursor/`—when running `jetpack package` or `jetpack install-local`, AI DX folders are stripped while `locales/` and `ui/locales/` are cleanly included in the OCI layer.
+
+***
+
+## 3. Frontend Localization (`@jetpack-desktop/client`)
+
+`@jetpack-desktop/client` exports zero-dependency i18n helpers so standalone Vite/TypeScript apps share the same normalization, placeholder interpolation, and fallback rules as Control Center:
+
+```typescript
+import {
+  JetPackAppClient,
+  createI18n,
+  resolveLanguage,
+} from '@jetpack-desktop/client';
+import enMessages from '../locales/en.json' with { type: 'json' };
+import ukMessages from '../locales/uk.json' with { type: 'json' };
+
+const i18n = createI18n({
+  catalogs: {
+    en: enMessages,
+    uk: ukMessages,
+  },
+  initialLocale: resolveLanguage({
+    supportedLocales: ['en', 'uk'],
+  }),
+});
+
+function renderUi() {
+  document.documentElement.lang = i18n.getLocale();
+  document.getElementById('title')!.textContent = i18n.t('app.title');
+  document.getElementById('echo')!.textContent = i18n.t('result.echo', { bytes: 128 });
+}
+
+i18n.onChange(() => renderUi());
+
+const client = new JetPackAppClient();
+client.onLanguageChanged((lang) => {
+  const supported = resolveLanguage({
+    preferredLanguage: lang,
+    supportedLocales: i18n.getSupportedLocales(),
+  });
+  i18n.setLocale(supported);
+});
+
+await client.connectAndEnsureApp({
+  appId: 'com.dev.my-app',
+  daemonPort: 9470,
+});
+renderUi();
+```
+
+### Built-in Shadow-DOM Chrome
+
+Both `JetPackControlBar` (including status pills, **Control Center** / **Download JetPack** links, the unified context-aware **Launch** / **Stop** button, the stop confirmation modal, and the install-gate overlay) and `JetPackLogTerminal` automatically localize into `'en'` or `'uk'` based on the resolved session language (falling back to `'en'` for unsupported languages), and can also be switched dynamically via `bar.setLanguage(lang)` or `terminal.setLanguage(lang)`.
+
+***
+
+## 4. Python Worker Localization (`jetpack_sdk`)
+
+Inside any sandboxed Python worker, `JetPackClient.language` exposes the daemon's active language from `JETPACK_LANG`, normalized to a safe lowercase primary tag with automatic `"en"` fallback:
+
+```python
+from jetpack_sdk import JetPackClient
+
+MESSAGES = {
+    "en": {"done": "Processed {count} item(s)."},
+    "uk": {"done": "Оброблено елементів: {count}."},
+}
+
+with JetPackClient() as client:
+    lang = client.language if client.language in MESSAGES else "en"
+    summary = MESSAGES[lang]["done"].format(count=4)
+```
+
+Notice that if the worker receives an unsupported locale (for example `fr`), falling back to `"en"` guarantees predictable English output.
+
+***
+
+## 5. AI Agent Skill (`add-translations`)
+
+When using an AI coding agent (Claude Code, Cursor, Windsurf, OpenClaw) inside a scaffolded JetPack project, ask it to use `.agents/skills/add-translations/SKILL.md`. The skill guides the agent through:
+
+1. Creating or checking `locales/en.json` as the English base catalog.
+2. Adding target locales via `jetpack i18n add <lang>`.
+3. Translating every key while preserving `{placeholder}` names.
+4. Wiring `createI18n`, `resolveLanguage`, `client.onLanguageChanged`, and optional `client.language` in Python.
+5. Running `jetpack i18n check . --strict`, `npm run typecheck`, and `npm run package` to verify bundle integrity.
+
+---
+
+---
 url: https://jetpack-desktop.github.io/guide/ai-agents.md
 description: >-
   Connect AI coding agents via llms-full.txt, the local jetpack mcp stdio
@@ -386,32 +549,37 @@ If `jetpack` is on your shell `PATH` (for example via `cargo install --path crat
 | `search_docs` | `query: string`, `max_results?: number` (`1..20`, default `5`) | Searches embedded version-matched JetPack documentation (or `JETPACK_DOCS_DIR`) by keyword/topic and returns ranked Markdown snippets. |
 | `get_daemon_status` | *(none)* | Checks `jetpack-daemon` health, version, bound `127.0.0.1` WebSocket port, reachability, paired origins, and active sandboxed workers via token-authenticated `pairing.ipc`. |
 | `read_worker_logs` | `app_id: string`, `lines?: number` (`1..2000`, default `100`) | Tails live or offline `worker.log` / `daemon.log` crash tracebacks and stdout/stderr for `app_id`, automatically redacting sensitive keys, tokens, and user paths. |
-| `validate_manifest` | `path: string` | Validates `app.toml` (or a directory containing `app.toml`) against the strict `#[serde(deny_unknown_fields)]` schema, permissions, volumes, runtimes, and `python_env`. |
-| `scaffold_app` | `target_dir: string`, `app_id?: string`, `template?: "python" \| "fullstack"` (default `"fullstack"`) | Generates a starter JetPack app with `app.toml`, `worker.py`, optional `@jetpack-desktop/client` TypeScript frontend, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/jetpack.mdc`, and `.agents/skills/`. |
+| `validate_manifest` | `path: string`, `env?: "prod" \| "dev"` (default `"prod"`) | Validates `app.toml` (or merged `app.dev.toml` when `env = "dev"`) against the strict `#[serde(deny_unknown_fields)]` schema, `permissions` (`gpu_access`, `model_cache`), `volumes`, `runtimes`, `python_env`, `services`, and lazy `[models.<name>]` declarations. |
+| `scaffold_app` | `target_dir: string`, `app_id?: string`, `dev_app_id?: string`, `template?: "python" \| "fullstack"` (default `"fullstack"`) | Generates a two-environment starter JetPack app (`app.toml`, `app.dev.toml`, `.env.*`, cross-platform `package.json` `npm` scripts, `locales/en.json`, `worker.py`, optional `@jetpack-desktop/client` frontend, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/jetpack.mdc`, `.agents/skills/`). |
 
 ## 3. Project Scaffolding Rules & Agent Skills (`jetpack init`)
 
-Running `jetpack init` (or `jetpack-daemon --init-app`, or the `scaffold_app` MCP tool) generates a ready-to-run project preloaded with AI guardrails:
+Running `jetpack init` (or `jetpack-daemon --init-app`, or the `scaffold_app` MCP tool) generates a ready-to-run two-environment project preloaded with AI guardrails and unified cross-platform `npm` scripts (`npm run validate`, `npm run env:check`, `npm run i18n:check`, `npm run i18n:sync`, `npm run codegen`, `npm run install:local`, `npm run dev`, `npm run build`, `npm run package`, `npm run sdk:install`, `npm run sdk:update`):
 
 ```bash
 # Python worker starter + AI rules & skills
-jetpack init ./workers/my-ocr-worker --template python
+jetpack init ./workers/my-ocr-worker --app-id com.acme.my-ocr-worker --template python
 
 # Fullstack TypeScript (@jetpack-desktop/client) + Python worker starter
-jetpack init ./apps/my-ai-app --app-id com.dev.my-ai-app --template fullstack
+jetpack init ./apps/my-ai-app --app-id com.acme.my-ai-app --dev-app-id com.dev.my-ai-app --template fullstack
 ```
 
-### Generated AI Artifacts
+### Generated Two-Environment & AI Artifacts
 
-* **`AGENTS.md`** — Canonical instructions enforcing `JetPackAppClient.connectAndEnsureApp()`, strict MsgPack metadata vs zero-copy `Uint8Array` payload separation, frontend-to-worker opcode parity, and `app.toml` security rules.
+* **`app.toml` & `app.dev.toml`** — ProdEnv manifest (`package.id = "com.acme.my-ai-app"`) and strict DevEnv partial overlay (`package.id = "com.dev.my-ai-app"`) so local `npm run install:local` runs side-by-side without `APP_SPOOFING_DETECTED`.
+* **`.env.development` & `.env.production`** — Pre-configured `VITE_JETPACK_ENV`, `VITE_JETPACK_APP_ID`, and `VITE_JETPACK_DAEMON_PORT` variables.
+* **`package.json`** — Cross-platform unified developer `npm` scripts (`validate`, `validate:prod`, `env:check`, `i18n:check`, `i18n:sync`, `codegen`, `install:local`, `dev`, `build`, `package`, `sdk:install`, `sdk:update`, plus `typecheck` in `fullstack`).
+* **`locales/en.json`** *(in `fullstack`)* — Canonical flat English translation catalog pre-wired in `src/main.ts` with `createI18n` and `client.onLanguageChanged(...)` (and included cleanly in OCI packages).
+* **`AGENTS.md`** — Canonical instructions enforcing `JetPackAppClient.connectAndEnsureApp()`, DevEnv/ProdEnv separation, English-first `locales/en.json` i18n patterns (`createI18n`, `client.language`, `jetpack i18n`), `[models.<name>]` + `model_cache` and `client.app_home`, strict MsgPack metadata vs zero-copy `Uint8Array` payload separation, frontend-to-worker opcode parity, and `app.toml` security rules.
 * **`CLAUDE.md`** — Regular-file mirror of `AGENTS.md` (not a symlink, ensuring full compatibility on Windows and OCI layer packaging).
-* **`.cursor/rules/jetpack.mdc`** — Cursor MDC rule file auto-attaching JetPack architecture constraints.
+* **`.cursor/rules/jetpack.mdc`** — Cursor MDC rule file auto-attaching JetPack architecture and localization constraints.
 * **`.agents/skills/`** — Step-by-step reusable Agent Skills:
-  * `.agents/skills/create-jetpack-worker/SKILL.md` — Scaffolding, manifest setup, `jetpack validate`, and local installation.
+  * `.agents/skills/create-jetpack-worker/SKILL.md` — Scaffolding, DevEnv/ProdEnv setup, `[models.<name>]`, `client.app_home`, `npm run env:check`, and local installation.
   * `.agents/skills/add-binary-opcode/SKILL.md` — Adding a Pydantic/typed Python worker handler, regenerating `jetpack-env.d.ts`, and calling it from `@jetpack-desktop/client`.
-  * `.agents/skills/debug-pairing/SKILL.md` — Diagnosing `127.0.0.1:9470` WebSocket pairing, `jetpack://pair` OOB approval, and worker launch errors via MCP.
+  * `.agents/skills/add-translations/SKILL.md` — Adding and validating English-first `locales/*.json` translation catalogs, wiring `@jetpack-desktop/client` `createI18n`, and handling `JETPACK_LANG` via `client.language`.
+  * `.agents/skills/debug-pairing/SKILL.md` — Diagnosing `127.0.0.1:9470` WebSocket pairing, `DAEMON_NOT_RUNNING`, `APP_SPOOFING_DETECTED`, `APP_IS_RUNNING`, proxy blocks, and worker launch errors via MCP.
 
-All AI instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.agents/`) and generated `jetpack-env.d.ts` declarations are automatically excluded when packaging OCI bundles via `jetpack package` or `jetpack-daemon --package-app`.
+All AI instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.agents/`), generated `jetpack-env.d.ts` declarations, and DevEnv files (`app.dev.toml`, `.env`, `.env.*`) are automatically excluded when packaging OCI bundles via `jetpack package` or `jetpack-daemon --package-app`, while runtime translation catalogs (`locales/`, `ui/locales/`) are preserved.
 
 ## 4. End-to-End Agentic Workflow with `jetpack codegen`
 
@@ -450,7 +618,13 @@ import { JetPackAppClient } from '@jetpack-desktop/client';
 import type { JetPackOpcodeMap } from './jetpack-env';
 
 const client = new JetPackAppClient<JetPackOpcodeMap>();
-await client.connectAndEnsureApp({ appId: 'com.dev.my-ai-app', daemonPort: 9470 });
+await client.connectAndEnsureApp({
+  env: 'auto',
+  environments: {
+    dev: { appId: 'com.dev.my-ai-app', daemonPort: 9470 },
+    prod: { appId: 'com.acme.my-ai-app', daemonPort: 9470 },
+  },
+});
 
 // Compile-time checked by tsc: opcode name, meta shape, required Uint8Array, and response type
 const reply = await client.request('audio.transcribe', { language: 'en' }, audioBytes);
@@ -671,8 +845,9 @@ JetPack enforces a hard security boundary between **Verified App Store Catalog**
 `jetpack-daemon` compiles in the platform's 32-byte `Ed25519` verifying public key (`CATALOG_VERIFY_PUBKEY`) alongside the embedded base `SignedAppCatalog` (`crates/jetpack-daemon/assets/catalog.signed.json`).
 
 * Outside `#[cfg(test)]`, `CATALOG_VERIFY_PUBKEY` is strictly immutable and cannot be overridden by `daemon.toml`, environment variables, or WebSocket control-plane opcodes.
-* Before trusting any catalog entry (remote, cached, or embedded), `SignedAppCatalog::from_signed_json_and_verify` computes the canonical payload bytes (`SignedAppCatalog::canonical_payload_bytes()`, covering `version`, ordered `apps` entries, and `coming_soon`) and verifies `ed25519_signature` using `ed25519-dalek`.
-* Any tampering with `oci_reference`, `manifest_sha256`, `allowed_origins`, `launch_url`, `poster_url`, `coming_soon`, `version`, or `min_vram_mb`—or a signature produced by an untrusted keypair—fails immediately with `JetPackError::CatalogSignatureInvalid`. Optional `poster_url` values must use `'self'`-relative paths (`/posters/...` without `..` or `//`) or `https://` URLs without userinfo.
+* Before trusting any catalog entry (remote, cached, or embedded), `SignedAppCatalog::from_signed_json_and_verify` computes the canonical payload bytes (`SignedAppCatalog::canonical_payload_bytes()`, covering `version`, ordered `apps` entries, and `coming_soon`, plus optional size/model metadata) and verifies `ed25519_signature` using `ed25519-dalek`.
+* Any tampering with `oci_reference`, `manifest_sha256`, `allowed_origins`, `launch_url`, `poster_url`, `coming_soon`, `version`, `min_vram_mb`, `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, or `models` (`CatalogModelEntry`)—or a signature produced by an untrusted keypair—fails immediately with `JetPackError::CatalogSignatureInvalid`. Optional `poster_url` values must use `'self'`-relative paths (`/posters/...` without `..` or `//`) or `https://` URLs without userinfo, and `models[*].source` (when present) must be an `https://` URL (or loopback `http://`).
+* When an authenticated client sends `"catalog.estimate_sizes"` (`OPCODE_CATALOG_ESTIMATE_SIZES`), `jetpack-daemon` resolves the host `TargetPlatform` (`windows/amd64`, `darwin/arm64`, `linux/amd64`), checks cached CAS blobs, shared runtimes, `uv`, and Python artifacts, falls back cleanly to signed `platform_install_sizes` / `install_size_bytes` baselines if offline, and reports remaining initial install download size separately from lazy runtime AI model footprints (`models_total_bytes`).
 
 ## 2. Remote Catalog Refresh, Verified Caching & Offline Fallback
 
@@ -750,6 +925,10 @@ try {
     appId: 'io.jetpack.media-converter',
     daemonPort: 9470,
     downloadUrl: 'https://github.com/jetpack-desktop/releases/releases/latest',
+    posterUrl: 'https://example.com/media-converter-poster.webp',
+    onDaemonReconnect: (reconnectedClient) => {
+      console.log('JetPack daemon started and connected:', reconnectedClient.getAppId());
+    },
     controlBar: {
       appName: 'FFmpeg Media Converter',
       warnOnUnsavedWork: () => hasActiveUnsavedWork(),
@@ -790,12 +969,40 @@ try {
 
 ### What `connectAndEnsureApp()` Automates
 
-1. **Loopback Liveness & Cold-Visit Probe (`GET /health`)**: Probes `http://127.0.0.1:<daemonPort>/health` (bounded by `healthProbeTimeoutMs = 2000` by default). If `jetpack-daemon` is not installed or not running, `connectAndEnsureApp()` rejects immediately with `JetPackClientError('DAEMON_NOT_RUNNING', ..., { downloadUrl })` **without** triggering an unhandled `jetpack://pair` deep link, and updates `JetPackControlBar` to `'Error'` with a sanitized HTTPS **"Download JetPack"** link.
-2. **WASM Initialization & Identity**: Loads `jetpack-wasm` and restores (or creates) `WasmClientIdentity` (`Ed25519` + `X25519` keys persisted in `localStorage`).
-3. **Auto-Pairing (`autoPair: true`) & WebSocket Session**: If `/health` reports `origin_paired: false` (with W3C Private Network Access headers) or the initial `ClientHello` fails because the origin is unpaired, generates `jetpack://pair?client_id=...&pubkey=...&origin=...`, invokes `onPairingUri(uri)`, triggers the deep link (unless `disableAutoDeepLink: true`), and polls until approved or `pairingTimeoutMs` (`60000ms` default) elapses, then completes the encrypted `X25519` / `Ed25519` handshake on `ws://127.0.0.1:9470`.
-4. **Install & Provision Check**: Queries `list_apps()`. If `appId` is missing, resolves `ociReference` from options or `get_catalog()` (verified `SignedAppCatalog`) and runs `pull_app()`, forwarding download, extraction, and environment stages (`oci_layer`, `runtime_download`, `runtime_extract`, `uv_bootstrap`, `python_standalone`, `uv_sync`) to `onProgress` (`percent` is `number | null`).
-5. **Worker Boot**: Calls `launch_app(appId, resetVolumes, onProgress)` if the worker is not already `Running` (or attaches this WebSocket session to the running worker), forwarding any just-in-time `runtime_*` / `uv_*` / `sandbox_launch` `app.launch.progress` updates to `onProgress`.
-6. **SDK Top Control Bar (`JetPackControlBar`)**: In browser environments (unless `controlBar: false`), automatically mounts an isolated Shadow-DOM top bar displaying the JetPack logo, app name, live status pill (`Connecting`, `Running`, `Stopped`, `Error`), `"Control Center"` link, optional `"Download JetPack"` link (on `DAEMON_NOT_RUNNING`), and `"Stop"` action.
+1. **Loopback Liveness, Cold-Visit Probe (`GET /health`) & Blocking Install-Gate Overlay**: Probes `http://127.0.0.1:<daemonPort>/health` (bounded by `healthProbeTimeoutMs = 2000` by default). If `jetpack-daemon` is not installed or not running, `connectAndEnsureApp()` rejects immediately with `JetPackClientError('DAEMON_NOT_RUNNING', ..., { downloadUrl })` **without** triggering an unhandled `jetpack://pair` deep link, transitions `JetPackControlBar` to `'Error'` with a sanitized HTTPS **"Download JetPack"** link, and displays a full-viewport blurred install-gate overlay (unless `installBanner: false`) with the app poster, an install prompt, and a curved dashed SVG arrow pointing straight at **"Download JetPack"**. While `autoReconnectOnDaemonStart !== false` in browser DOM environments, the client polls `/health` (`daemonPollIntervalMs`, default `2000ms`), automatically re-runs `connectAndEnsureApp()` once JetPack responds `200 OK`, dismisses the overlay, and invokes `onDaemonReconnect(client)`.
+2. **Environment Resolution (`DevEnv` vs `ProdEnv`)**: When `env` (`'dev' | 'prod' | 'auto'`) or `environments` (`{ dev, prod }`) is provided, `connectAndEnsureApp()` resolves per-environment overrides (`appId`, `origin`, `daemonPort`, `wsUrl`, `controlBar`, `logTerminal`, etc.). When `env === 'dev'` and `environments.dev.appId` is omitted, it automatically derives `com.dev.<slug>` from `prod.appId` (via `deriveDevAppId()`), matching `app.dev.toml` without colliding with published `SignedAppCatalog` entries (`APP_SPOOFING_DETECTED`). Plain `{ appId }` calls without `env`/`environments` remain 100% unchanged and always resolve to `'prod'`.
+3. **WASM Initialization & Identity**: Loads `jetpack-wasm` and restores (or creates) `WasmClientIdentity` (`Ed25519` + `X25519` keys persisted in `localStorage`).
+4. **Auto-Pairing (`autoPair: true`) & WebSocket Session**: If `/health` reports `origin_paired: false` (with W3C Private Network Access headers) or the initial `ClientHello` fails because the origin is unpaired, generates `jetpack://pair?client_id=...&pubkey=...&origin=...`, invokes `onPairingUri(uri)`, triggers the deep link (unless `disableAutoDeepLink: true`), and polls until approved or `pairingTimeoutMs` (`60000ms` default) elapses, then completes the encrypted `X25519` / `Ed25519` handshake on `ws://127.0.0.1:9470`.
+5. **Install & Provision Check**: Queries `list_apps()`. If `appId` is missing, resolves `ociReference` from options or `get_catalog()` (verified `SignedAppCatalog`, where host-aware pre-install size estimates via `estimate_catalog_sizes()` separate initial download bytes from lazy `[models.<name>]` runtime weights) and runs `pull_app()`, forwarding download, extraction, and environment stages (`oci_layer`, `runtime_download`, `runtime_extract`, `uv_bootstrap`, `python_standalone`, `uv_sync`) to `onProgress` (`percent` is `number | null`).
+6. **Worker Boot**: Calls `launch_app(appId, resetVolumes, onProgress)` if the worker is not already `Running` (or attaches this WebSocket session to the running worker), forwarding any just-in-time `runtime_*` / `uv_*` / `sandbox_launch` `app.launch.progress` updates to `onProgress`.
+7. **Single Active SDK Top Control Bar (`JetPackControlBar`)**: In browser environments (unless `controlBar: false`), automatically mounts an isolated Shadow-DOM top bar displaying the JetPack logo, app name, a **`DEV`** badge when the resolved environment is `'dev'`, live status pill (`Connecting`, `Running`, `Stopped`, `Error`), `"Control Center"` link, optional `"Download JetPack"` link (on `DAEMON_NOT_RUNNING`), and a single context-aware **`Launch` / `Stop`** action button (enabled **`Stop`** while `'Running'`, enabled **`Launch`** while `'Stopped'` to relaunch or reconnect, and disabled **`Launch`** while `'Connecting'` or `'Error'`). Both `JetPackControlBar` and `JetPackLogTerminal` enforce a strict per-document singleton invariant so reconnecting or creating a new client after connection loss never renders duplicate bars.
+
+### Two-Environment Setup (`DevEnv` & `ProdEnv`)
+
+Pair `app.toml` + `app.dev.toml` on the worker side with `env` + `environments` in your frontend (and `.env.development` / `.env.production` generated by `jetpack init --template fullstack`):
+
+```typescript
+import { JetPackAppClient } from '@jetpack-desktop/client';
+
+const client = new JetPackAppClient();
+
+await client.connectAndEnsureApp({
+  env: 'auto', // Reads VITE_JETPACK_ENV, JETPACK_ENV, import.meta.env.DEV/PROD, NODE_ENV
+  environments: {
+    dev: {
+      appId: import.meta.env.VITE_JETPACK_APP_ID ?? 'com.dev.ocr', // Optional: auto-derives com.dev.ocr from prod.appId
+      origin: 'http://127.0.0.1:5173',
+      logTerminal: { developerMode: true },
+    },
+    prod: {
+      appId: 'com.acme.ocr',
+      origin: 'https://ocr.acme.example',
+    },
+  },
+});
+
+console.log('Active app:', client.getAppId(), 'env:', client.getEnvironment()); // "com.dev.ocr" / "dev"
+```
 
 ## 2. Send Correlated Zero-Copy Binary Requests (`request`)
 
@@ -817,7 +1024,7 @@ const jsonSummary = JSON.parse(new TextDecoder().decode(response.payload));
 console.log('Probe result:', jsonSummary);
 ```
 
-Under the hood, `request()` assigns a monotonic `correlation_id`, encrypts the `HybridFrame` with `ChaCha20-Poly1305`, and resolves once the worker replies with the matching `correlation_id` (or rejects on `app.error` / `system.error` / `REQUEST_TIMEOUT`). Launched workers stay running until explicitly stopped by the user or daemon/session teardown; if the worker is stopped externally (for example from Control Center or the system tray) or exits (`"app.worker.stopped"`), `JetPackControlBar` switches to `'Stopped'` with a `"Relaunch"` button and `request()` transparently wakes the worker via `ensureWorkerRunning()` on your next action.
+Under the hood, `request()` assigns a monotonic `correlation_id`, encrypts the `HybridFrame` with `ChaCha20-Poly1305`, and resolves once the worker replies with the matching `correlation_id` (or rejects on `app.error` / `system.error` / `REQUEST_TIMEOUT`). Launched workers stay running until explicitly stopped by the user or daemon/session teardown; if the worker is stopped externally (for example from Control Center or the system tray), exits (`"app.worker.stopped"`), or `client.close()` disconnects the session, `JetPackControlBar` switches to `'Stopped'` with an active **`Launch`** button that calls `ensureWorkerRunning()` (or reconnects transparently via `connectAndEnsureApp()`) when clicked, and `request()` transparently wakes the worker via `ensureWorkerRunning()` on your next action.
 
 ## 3. Subscribe to Streaming Events (`onStream`) & Clean Up (`close` / `destroy`)
 
@@ -856,7 +1063,8 @@ client.close();
 * **Confirmation Guard**: Clicking **Stop** opens an in-Shadow-DOM confirmation dialog whenever `warnOnUnsavedWork` evaluates to `true` (boolean or predicate callback) or `onBeforeStop` is provided (and `warnOnUnsavedWork` is not `false`).
 * **Programmatic Stop**: Call `await client.stopApp()` to send `app.terminate` (`terminate_app(appId)`) without tearing down the bar, keeping it visible with status `'Stopped'`.
 * **Standalone MPA/SPA Routes, Dynamic `ui/` Bundles & Window Downloads**: App frontends served by `jetpack-daemon` live under `/apps/<app-id>/` (`http://127.0.0.1:9470/apps/<app-id>/`). When an installed package ships its own `ui/` folder (`<root>/apps/<app-id>/<active_version>/ui/`), `jetpack-daemon` serves that decoupled bundle directly (with canonical boundary checks, MPA `<subpath>/index.html`, and extensionless SPA fallback) before falling back to embedded Control Center assets. By default (`open_in_app_window = true`), Control Center uses `client.open_url(...)` (`"ui.open_url"`) so `jetpack-daemon` opens each app (`/apps/<app-id>/`) and Control Center in its own OS-native `wry` WebView desktop window (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) sharing persistent storage in `<root>/webview-data` and supporting both standard HTTP file downloads (into the user's `Downloads` directory) and `blob:` / `data:` `<a download>` exports via a native `rfd` save-file dialog (with transparent default-browser fallback when running headless, or browser tabs when `"Open Dashboard & Apps in Standalone Windows"` is turned off in **My Hardware & Security**), while `jetpack-daemon` multiplexes HTTP static serving, cross-session worker attachment, and reference-counted cleanup on `127.0.0.1:9470`.
-* **External `https://` Domains & `CatalogAppEntry.launch_url`**: Third-party web frontends hosted on developer domains (e.g., Vercel, Cloudflare Pages, or a custom `https://` site) connect seamlessly to `http://127.0.0.1:9470/health` and `ws://127.0.0.1:9470` thanks to W3C Private Network Access (`Access-Control-Allow-Private-Network: true`) and canonical `Origin` normalization in `paired_clients.db`. When an `Ed25519`-signed `SignedAppCatalog` entry specifies `launch_url` (an `https://` URL—or loopback `http://` for local development—whose normalized origin is listed in `allowed_origins`), Control Center, the system tray **Launch / Open** menu, and `ui.open_url` open that external URL directly in a dedicated OS-native `wry` window (`WKWebView` with `NSAllowsLocalNetworking` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) or default browser tab instead of `/apps/<app-id>/`. Both navigation and `window.open` handlers inside `wry` intercept `jetpack://pair` deep links cleanly without error pages.
+* **External `https://` Domains & `CatalogAppEntry.launch_url`**: Third-party web frontends hosted on developer domains (e.g., Vercel, Cloudflare Pages, or a custom `https://` site) connect seamlessly to `http://127.0.0.1:9470/health` and `ws://127.0.0.1:9470` thanks to W3C Private Network Access (`Access-Control-Allow-Private-Network: true`) and canonical `Origin` normalization in `paired_clients.db`. When an `Ed25519`-signed `SignedAppCatalog` entry specifies `launch_url` (an `https://` URL—or loopback `http://` for local development—whose normalized origin is listed in `allowed_origins`), Control Center, the system tray **Launch / Open** menu, and `ui.open_url` open that external URL directly (preserving existing query/fragment parameters and appending `?lang=<code>`) in a dedicated OS-native `wry` window (`WKWebView` with `NSAllowsLocalNetworking` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) or default browser tab instead of `/apps/<app-id>/`. Both navigation and `window.open` handlers inside `wry` intercept `jetpack://pair` deep links cleanly without error pages.
+* **Blocking Install-Gate Overlay for First-Time Visitors**: When `jetpack-daemon` is unreachable (`DAEMON_NOT_RUNNING`), `JetPackControlBar` renders a Shadow-DOM backdrop scrim (`#jetpack-install-banner-host`, `z-index: 2147483645`) that blurs and blocks interaction with the underlying web app while framing strictly **below** `JetPackControlBar` (`2147483647`) and **above** the Developer Mode `JetPackLogTerminal` (`2147483646`). It never flashes during `'Connecting'`, `'Running'`, or `'Stopped'`. The poster resolves safely from `installBanner.posterUrl` -> `posterUrl` -> `og:image`/`twitter:image` meta tags -> built-in app card fallback, paired with a curved dashed SVG arrow pointing dynamically to **"Download JetPack"**. Pass `installBanner: false` to opt out, or `installBanner: { posterUrl, message }` to customize.
 
 ## 5. Developer Mode Live Log Terminal (`JetPackLogTerminal`)
 
@@ -867,9 +1075,13 @@ When Developer Mode is enabled on the local daemon (`developer_mode === true`), 
 * **Expanded Controls**: Clicking the bar expands live logs with auto-scroll, severity coloring (`INFO`, `WARN`, `ERROR`, `DEBUG`, `TRACE`), source filters (`All`, `Daemon`, `Worker`), `"Clear"`, and `"Copy Logs"` (`"Copied!"` feedback).
 * **Opt-out or Custom Config**: Pass `logTerminal: false` to disable auto-mounting or `logTerminal: { title: 'My Worker Logs', maxEntries: 500 }` to customize options, or stream manually via `client.subscribeLogs(entry => ...)` / `client.unsubscribeLogs()`.
 
+## 6. Localization (`createI18n`, `?lang=`, and `onLanguageChanged`)
+
+`connectAndEnsureApp()` automatically resolves the active language (`controlBar.language` → URL `?lang=` → `DaemonSettings.language` → `'en'`) and localizes `JetPackControlBar` and `JetPackLogTerminal` into `'en'` or `'uk'` (falling back to `'en'` for unsupported tags). Your app can read `client.getLanguage()`, subscribe with `client.onLanguageChanged(...)`, and localize its own strings with zero-dependency `createI18n` and `resolveLanguage`. See the full [Translations & i18n Guide](/guide/translations).
+
 ## Next Steps
 
-* Inspect all TypeScript interfaces, `JetPackControlBar`, `JetPackLogTerminal`, and low-level `jetpack-wasm` bindings in the [Frontend API Reference](/sdk/frontend/api-reference).
+* Inspect all TypeScript interfaces, `createI18n`, `JetPackControlBar`, `JetPackLogTerminal`, and low-level `jetpack-wasm` bindings in the [Frontend API Reference](/sdk/frontend/api-reference).
 * Review the exact wire layout in the [Binary Framing Protocol](/sdk/frontend/binary-framing).
 
 ---
@@ -913,31 +1125,67 @@ Pass a `JetPackOpcodeMap` interface generated by [`jetpack codegen`](/publishing
 | `isWorkerRunning` | `() => boolean` | Returns `true` when the session is connected and the app worker is currently active. |
 | `getLastStopReason` | `() => WorkerStopReason \| null` | Returns the most recent `WorkerStopReason` (`'idle_timeout'`, `'terminated'`, `'process_exited'`) if stopped, or `null` while running. |
 | `getAppId` | `() => string \| null` | Returns the currently ensured `appId`, or `null` if disconnected. |
+| `getEnvironment` | `() => JetPackEnvironmentName \| null` | Returns the resolved environment (`'dev'` or `'prod'`) while connected, or `null` before connect / after `close()`. |
+| `getLanguage` | `() => string` | Returns the resolved lowercase primary BCP-47 UI language tag (`'en'` by default). |
+| `onLanguageChanged` | `(callback: (language: string) => void) => () => void` | Registers a callback invoked when the resolved language updates during `connectAndEnsureApp()` (`?lang=` or `DaemonSettings.language`). Returns an unsubscribe function. |
 | `getIdentity` | `() => WasmIdentityLike \| null` | Returns the active `WasmClientIdentity`, if initialized. |
 | `getLastPairingUri` | `() => string \| null` | Returns the last generated `jetpack://pair?...` URI if auto-pairing ran. |
-| `getRawClient` | `() => WasmClientLike \| null` | Exposes the underlying `JetPackWasmClient` for control-plane calls (`get_hardware_profile`, `reset_app_volumes`, etc.). |
+| `getRawClient` | `() => WasmClientLike \| null` | Exposes the underlying `JetPackWasmClient` for control-plane calls (`get_hardware_profile`, `reset_app_volumes`, `set_language`, etc.). |
 | `getControlBar` | `() => JetPackControlBar \| null` | Returns the auto-mounted `JetPackControlBar` instance, or `null` when disabled (`controlBar: false`) or running headless. |
 | `getLogTerminal` | `() => JetPackLogTerminal \| null` | Returns the auto-mounted Developer Mode `JetPackLogTerminal` instance, or `null` when Developer Mode is off, disabled (`logTerminal: false`), or running headless. |
 | `close` | `() => void` | Closes the WebSocket, unsubscribes live log streams, clears stream/lifecycle listeners, rejects pending `request()` calls with `CLIENT_CLOSED`, hides `JetPackLogTerminal`, and marks `JetPackControlBar` as `'Stopped'`. |
 | `destroy` | `() => void` | Calls `close()` and unmounts any auto-mounted `JetPackControlBar` and `JetPackLogTerminal`. |
 
-### `ConnectAndEnsureAppOptions`
+### Environment Helpers & `ConnectAndEnsureAppOptions`
+
+* **`deriveDevAppId(prodAppId: string): string`**: Derives a safe `com.dev.<slug>` development ID from a production reverse-DNS identifier (preserving identifiers already starting with `com.dev.`).
+* **`resolveEnvironmentOptions(options: ConnectAndEnsureAppOptions): ResolvedEnvironmentOptions`**: Resolves `env` (`'dev' | 'prod' | 'auto'`) and `environments` overrides, deriving `com.dev.<slug>` when `env === 'dev'` and `dev.appId` is omitted. Legacy single-`appId` calls without `env` or `environments` resolve unchanged to `'prod'`.
 
 ```typescript
+export type JetPackEnvironmentName = 'dev' | 'prod';
+export type JetPackEnvironmentMode = JetPackEnvironmentName | 'auto';
+
+export interface JetPackEnvironmentOptions {
+  appId?: string;
+  daemonPort?: number;
+  wsUrl?: string;
+  origin?: string;
+  ociReference?: string;
+  autoPair?: boolean;
+  resetVolumes?: boolean;
+  downloadUrl?: string;
+  posterUrl?: string;
+  installBanner?: boolean | JetPackInstallBannerOptions;
+  controlBar?: boolean | JetPackControlBarOptions;
+  logTerminal?: boolean | JetPackLogTerminalOptions;
+}
+
+export interface JetPackEnvironmentsConfig {
+  dev?: JetPackEnvironmentOptions;
+  prod?: JetPackEnvironmentOptions;
+}
+
 export interface ConnectAndEnsureAppOptions {
-  appId: string;
-  daemonPort?: number;              // Default: 9470
-  wsUrl?: string;                   // Overrides ws://127.0.0.1:<daemonPort>
-  origin?: string;                  // Overrides window.location.origin
-  ociReference?: string;            // Explicit OCI ref (for local/custom testing)
-  autoPair?: boolean;               // Default: true
-  resetVolumes?: boolean;           // Default: false
-  pairingPollIntervalMs?: number;   // Default: 1500
-  pairingTimeoutMs?: number;        // Default: 60000
-  disableAutoDeepLink?: boolean;    // Default: false
-  downloadUrl?: string;             // HTTPS download link surfaced on DAEMON_NOT_RUNNING
-  healthProbeTimeoutMs?: number;    // /health pre-flight timeout in ms (default: 2000; 0 skips probe)
-  fetchFn?: typeof fetch;           // Custom fetch implementation for /health probe (testing/SSR)
+  appId?: string;                     // Required unless provided by environments[resolvedEnv]
+  env?: JetPackEnvironmentMode;       // 'dev' | 'prod' | 'auto' (legacy { appId } defaults to 'prod')
+  environments?: JetPackEnvironmentsConfig;
+  daemonPort?: number;                // Default: 9470
+  wsUrl?: string;                     // Overrides ws://127.0.0.1:<daemonPort>
+  origin?: string;                    // Overrides window.location.origin
+  ociReference?: string;              // Explicit OCI ref (for local/custom testing)
+  autoPair?: boolean;                 // Default: true
+  resetVolumes?: boolean;             // Default: false
+  pairingPollIntervalMs?: number;     // Default: 1500
+  pairingTimeoutMs?: number;          // Default: 60000
+  disableAutoDeepLink?: boolean;      // Default: false
+  downloadUrl?: string;               // HTTPS download link surfaced on DAEMON_NOT_RUNNING
+  posterUrl?: string;                 // Safe poster URL shown in the blocking install-gate overlay
+  installBanner?: boolean | JetPackInstallBannerOptions; // Default: enabled on DAEMON_NOT_RUNNING
+  autoReconnectOnDaemonStart?: boolean; // Background /health polling in DOM (default: true)
+  daemonPollIntervalMs?: number;      // Interval in ms between /health polls (default: 2000)
+  onDaemonReconnect?: (client: JetPackAppClient<any>) => void | Promise<void>;
+  healthProbeTimeoutMs?: number;      // /health pre-flight timeout in ms (default: 2000; 0 skips probe)
+  fetchFn?: typeof fetch;             // Custom fetch implementation for /health probe (testing/SSR)
   onProgress?: (progress: AppPullProgress) => void;
   onPairingUri?: (uri: string) => void;
   wasmModule?: WasmBindingsAdapter;
@@ -948,9 +1196,9 @@ export interface ConnectAndEnsureAppOptions {
 }
 ```
 
-### `JetPackControlBar` & `JetPackControlBarOptions`
+### `JetPackControlBar`, `JetPackInstallBannerOptions` & `JetPackControlBarOptions`
 
-Source: `web/packages/jetpack-client/src/control-bar.ts`. Uses `attachShadow({ mode: 'open' })` for CSS isolation and safely no-ops in headless/SSR environments where `document` is undefined.
+Source: `web/packages/jetpack-client/src/control-bar.ts`. Uses `attachShadow({ mode: 'open' })` for CSS isolation, enforces a **single active instance per `document`** (unmounting any prior bar via `Symbol.for('jetpack.controlBar.activeByDocument')` and firing `onSuperseded`), displays a **`DEV`** badge beside `appName` when `env === 'dev'`, lazily mounts the blocking install-gate overlay (`#jetpack-install-banner-host`, `z-index: 2147483645`) strictly on `'Error'` with a sanitized `https://` `downloadUrl`, and safely no-ops in headless/SSR environments where `document` is undefined.
 
 ```typescript
 export type ControlBarWorkerStatus = 'Connecting' | 'Running' | 'Stopped' | 'Error';
@@ -962,11 +1210,19 @@ export interface AppWorkerStoppedEvent {
   reason: WorkerStopReason;
 }
 
+export interface JetPackInstallBannerOptions {
+  posterUrl?: string; // Safe https://, loopback http://, or '/'-relative URL
+  message?: string;   // Custom prompt shown below the poster
+}
+
 export interface JetPackControlBarOptions {
   appId?: string;
   appName?: string;
+  env?: JetPackEnvironmentName;        // Shows a visible DEV badge when 'dev'
   controlCenterUrl?: string;           // Default: http://127.0.0.1:<daemonPort>/#apps
   downloadUrl?: string;                // Optional HTTPS download link for Error state
+  posterUrl?: string;                  // Safe poster URL for blocking install-gate overlay
+  installBanner?: boolean | JetPackInstallBannerOptions; // Set false to disable overlay
   logoUrl?: string;                    // Overrides built-in JetPack SVG icon
   mountTarget?: HTMLElement | null;    // Default: document.body; pass null to defer mount()
   initialStatus?: ControlBarWorkerStatus; // Default: 'Connecting'
@@ -975,29 +1231,43 @@ export interface JetPackControlBarOptions {
   stopConfirmTitle?: string;
   stopConfirmMessage?: string;
   onStop?: () => Promise<unknown>;     // Wired automatically to client.stopApp()
-  onRelaunch?: () => Promise<unknown>; // Wired automatically to client.ensureWorkerRunning()
+  onLaunch?: () => Promise<unknown>;   // Wired automatically to ensureWorkerRunning() or connectAndEnsureApp() reconnect
+  onRelaunch?: () => Promise<unknown>; // Backwards-compatible alias for onLaunch
   onAfterStop?: () => Promise<void> | void;
   onStopError?: (error: Error) => void;
+  language?: string;                   // Active UI language tag ('en', 'uk', etc.). Defaults to 'en'.
+  onSuperseded?: () => void;           // Invoked when a newer bar replaces this one
 }
 ```
 
+The single context-aware primary action button in `JetPackControlBar` adapts automatically to worker status:
+
+* **`'Running'`**: Renders **`Stop`** (`Зупинити`), opening the optional confirmation modal (`warnOnUnsavedWork` / `onBeforeStop`) and terminating the worker via `onStop()`.
+* **`'Stopped'`**: Renders enabled **`Launch`** (`Запустити`), calling `onLaunch()` (which uses `ensureWorkerRunning()` when the WebSocket is still open, or transparently calls `connectAndEnsureApp()` with sanitized stored connection options when disconnected or after `client.close()`).
+* **`'Connecting'` / `'Error'`**: Renders disabled **`Launch`** (`Запустити`) until connected or recovered.
+
 | Method | Signature | Description |
 | :--- | :--- | :--- |
-| `mount` | `(target?: HTMLElement \| null) => boolean` | Inserts `#jetpack-control-bar-host` at the top of `target` (or `document.body`). Returns `false` if headless. |
-| `unmount` | `() => void` | Removes the host element and clears modal/keyboard listeners. |
-| `updateOptions` | `(partial: Partial<JetPackControlBarOptions>) => void` | Updates bar options live and refreshes rendered text/links. |
-| `setStatus` | `(status: ControlBarWorkerStatus, detail?: string, options?: { downloadUrl?: string }) => void` | Updates the live status pill, optional `'Stopped'` status note or `'Error'` detail tooltip, and renders a sanitized `https://` `"Download JetPack"` link when in `'Error'` state (non-HTTPS URLs are ignored). |
+| `mount` | `(target?: HTMLElement \| null) => boolean` | Inserts `#jetpack-control-bar-host` at the top of `target` (or `document.body`), superseding and removing any previous `JetPackControlBar` or stale control-bar/install-banner hosts in the same `document`. Returns `false` if headless. |
+| `unmount` | `() => void` | Removes both `#jetpack-control-bar-host` and `#jetpack-install-banner-host`, detaches layout observers, and clears modal/keyboard listeners. |
+| `updateOptions` | `(partial: Partial<JetPackControlBarOptions>) => void` | Updates bar and install-banner options live and refreshes rendered text/links/poster. |
+| `setLanguage` | `(language?: string \| null) => void` | Switches Shadow-DOM bar, modal, and install-gate strings live between `'en'` and `'uk'` (falling back to `'en'`). |
+| `setInstallBannerOptions` | `(installBanner: boolean \| JetPackInstallBannerOptions) => void` | Enables, disables (`false`), or updates the blocking install-gate overlay (`posterUrl` / `message`). |
+| `setStatus` | `(status: ControlBarWorkerStatus, detail?: string, options?: { downloadUrl?: string }) => void` | Updates the live status pill, optional `'Stopped'` status note or `'Error'` detail tooltip, switches the unified action button between **`Launch`** and **`Stop`**, renders a sanitized `https://` `"Download JetPack"` link when in `'Error'` state, and attaches/detaches the blocking install-gate overlay with a curved dashed SVG arrow pointing to `"Download JetPack"`. |
 | `getStatus` | `() => ControlBarWorkerStatus` | Returns the current status (`'Connecting'`, `'Running'`, `'Stopped'`, or `'Error'`). |
+| `isInstallBannerVisible` | `() => boolean` | Returns `true` when the blocking install-gate overlay is currently visible (`status === 'Error'`, valid `downloadUrl`, and `installBanner !== false`). |
 | `setAppName` / `setControlCenterUrl` | `(value: string) => void` | Updates the displayed app name or `"Control Center"` destination URL. |
-| `triggerRelaunch` | `() => Promise<boolean>` | Invokes `onRelaunch()` when `status === 'Stopped'` and transitions the bar back to `'Running'` on success. |
+| `triggerLaunch` | `() => Promise<boolean>` | Invokes `onLaunch()` (or fallback `onRelaunch()`) when `status === 'Stopped'` and transitions the bar back to `'Running'` on success. |
+| `triggerRelaunch` | `() => Promise<boolean>` | Backwards-compatible alias forwarding directly to `triggerLaunch()`. |
 | `triggerStop` | `() => Promise<boolean>` | Opens the Shadow-DOM confirmation modal when `warnOnUnsavedWork` evaluates to `true` or `onBeforeStop` is set (unless `warnOnUnsavedWork === false`); otherwise stops directly. |
 | `confirmStopModal` / `cancelStopModal` | `() => Promise<boolean>` / `() => void` | Confirms (running `onBeforeStop` -> `onStop` -> `onAfterStop`) or dismisses the modal. |
 | `isModalOpen` | `() => boolean` | Returns `true` when the stop confirmation modal is currently visible. |
-| `getHostElement` / `getShadowRoot` | `() => HTMLElement \| null` / `() => ShadowRoot \| null` | Exposes the mounted host element and open `ShadowRoot`. |
+| `getHostElement` / `getShadowRoot` | `() => HTMLElement \| null` / `() => ShadowRoot \| null` | Exposes the top-bar host element and open `ShadowRoot`. |
+| `getInstallBannerHostElement` / `getInstallBannerShadowRoot` | `() => HTMLElement \| null` / `() => ShadowRoot \| null` | Exposes the install-gate overlay host element (`#jetpack-install-banner-host`) and its open `ShadowRoot`. |
 
 ### `JetPackLogTerminal` & Log Streaming Types
 
-Source: `web/packages/jetpack-client/src/log-terminal.ts` and `types.ts`. Uses `attachShadow({ mode: 'open' })` for CSS isolation and renders strictly when `developerMode` is `true` (collapsing into a thin bottom bar with an unread `WARN`/`ERROR` counter by default).
+Source: `web/packages/jetpack-client/src/log-terminal.ts` and `types.ts`. Uses `attachShadow({ mode: 'open' })` for CSS isolation, enforces a **single active terminal per `document`** via `Symbol.for('jetpack.logTerminal.activeByDocument')`, and renders strictly when `developerMode` is `true` (collapsing into a thin bottom bar with an unread `WARN`/`ERROR` counter by default).
 
 ```typescript
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'TRACE' | string;
@@ -1019,6 +1289,7 @@ export interface JetPackLogTerminalOptions {
   developerMode?: boolean;          // Default: false (hidden unless true)
   maxEntries?: number;              // Default: 1000 buffered rows
   title?: string;                   // Default: 'JetPack Live Logs'
+  language?: string;                // Active UI language tag ('en', 'uk', etc.). Defaults to 'en'.
   expanded?: boolean;               // Default: false (thin collapsed header bar)
   sourceFilter?: LogSourceFilter;   // Default: 'all'
   copyToClipboard?: (text: string) => Promise<void>;
@@ -1031,13 +1302,41 @@ export interface JetPackLogTerminalOptions {
 | :--- | :--- | :--- |
 | `mount` / `unmount` | `(target?: HTMLElement \| null) => boolean` / `() => void` | Attaches or removes `#jetpack-log-terminal-host` on `target` (`document.body` by default). |
 | `setDeveloperMode` / `isDeveloperMode` | `(enabled: boolean) => void` / `() => boolean` | Shows or hides the bottom drawer strictly according to `developerMode` (collapses when disabled). |
+| `setLanguage` | `(language?: string \| null) => void` | Switches Shadow-DOM log terminal buttons, source filters, and empty-state labels live (`'en'` fallback). |
 | `setExpanded` / `toggle` / `isExpanded` | `(expanded: boolean) => void` / `() => void` / `() => boolean` | Expands or collapses the drawer body, resetting unread `WARN`/`ERROR` count and auto-scrolling on expand. |
 | `setSourceFilter` / `getSourceFilter` | `(filter: LogSourceFilter) => void` / `() => LogSourceFilter` | Filters displayed rows between `'all'`, `'daemon'`, and `'worker'`. |
 | `appendEntry` / `clear` | `(entry: LogEntry) => void` / `() => void` | Appends a log row (incrementing unread `WARN`/`ERROR` count while collapsed) or clears buffered logs. |
 | `getUnreadWarningErrorCount` / `getEntries` / `getVisibleEntries` | `() => number` / `() => LogEntry[]` / `() => LogEntry[]` | Inspects unread alert count, full buffer, or currently filtered log entries. |
-| `formatAllLogsText` / `copyLogs` | `() => string` / `() => Promise<boolean>` | Formats all buffered logs and copies them to clipboard, showing `"Copied!"` button confirmation. |
+| `formatAllLogsText` / `copyLogs` | `() => string` / `() => Promise<boolean>` | Formats all buffered logs and copies them to clipboard, showing localized `"Copied!"` confirmation. |
 | `updateOptions` | `(partial: Partial<JetPackLogTerminalOptions>) => void` | Updates options live without clearing buffered entries. |
 | `getHostElement` / `getShadowRoot` | `() => HTMLElement \| null` / `() => ShadowRoot \| null` | Exposes the mounted host element and open `ShadowRoot`. |
+
+### Zero-Dependency i18n Helpers (`createI18n`, `resolveLanguage`, `normalizeLanguageTag`)
+
+Source: `web/packages/jetpack-client/src/i18n.ts`. Provides type-safe, zero-dependency localization with English (`'en'`) as canonical base and automatic per-key / per-locale fallback.
+
+```typescript
+export function normalizeLanguageTag(tag?: string | null): string | null;
+
+export function resolveLanguage(options?: {
+  url?: string | null;
+  search?: string | null;
+  daemonLanguage?: string | null;
+  preferredLanguage?: string | null;
+  supportedLocales?: readonly string[];
+  fallbackLocale?: string;
+}): string;
+
+export function createI18n<TDict extends Record<string, string>>(options: {
+  catalogs: { en: TDict } & Record<string, Partial<TDict> | TDict>;
+  defaultLocale?: string;
+  initialLocale?: string | null;
+}): JetPackI18n<TDict>;
+```
+
+* `normalizeLanguageTag(tag)` canonicalizes safe BCP-47 tags (e.g. `'uk-UA'` → `'uk'`) and returns `null` for malformed, overly long, or unsafe inputs.
+* `resolveLanguage(options)` evaluates `preferredLanguage` → `?lang=` → `daemonLanguage` → `'en'` and falls back to `'en'` whenever an app does not list the resolved locale in `supportedLocales`.
+* `createI18n(options)` returns `{ locale, t(key, params?), getLocale(), setLocale(tag), getSupportedLocales(), onChange(listener) }` with per-key `'en'` fallback and `{placeholder}` interpolation.
 
 ### `JetPackOpcodeMap`, `WorkerResponse` & `StreamCallback`
 
@@ -1116,6 +1415,33 @@ await initWasm();
 * `identity.ed25519_pubkey_hex()` / `identity.x25519_pubkey_hex()`: Returns 32-byte hex public keys.
 * `identity.generate_pairing_uri(origin)`: Validates and normalizes `origin` and returns `jetpack://pair?client_id=...&pubkey=...&origin=...`.
 
+### Pre-Install Size Estimation Types
+
+```typescript
+export interface CatalogAppModelEntry {
+  id: string;
+  name: string;
+  size_bytes: number;
+  approximate?: boolean;
+  source?: string | null;
+  trigger?: string | null;
+}
+
+export interface CatalogAppSizeEstimate {
+  app_id: string;
+  install_download_bytes: number;
+  install_known: boolean;
+  install_size_approximate: boolean;
+  cached_reused_bytes: number;
+  models_total_bytes: number;
+  models: CatalogAppModelEntry[];
+}
+
+export interface CatalogEstimateSizesResponse {
+  estimates: CatalogAppSizeEstimate[];
+}
+```
+
 ### `JetPackWasmClient`
 
 | Method | Return Type | Description |
@@ -1123,8 +1449,9 @@ await initWasm();
 | `JetPackWasmClient.connect(wsUrl, identity, origin?)` | `Promise<JetPackWasmClient>` | Opens binary WebSocket (`arraybuffer`) and executes `ClientHello` / `ServerHello` handshake. |
 | `is_connected()` | `boolean` | Returns `true` when in `Established` encrypted session state. |
 | `get_hardware_profile()` | `Promise<HardwareProfile>` | Sends `hardware.get_profile` and resolves with CPU, RAM/unified memory, and GPU device details. |
-| `get_catalog()` | `Promise<CatalogAppEntry[]>` | Fetches verified entries from the active `SignedAppCatalog` (refreshed via `catalog_url` with cached/embedded fallback), including `coming_soon?: boolean`, `launch_url?: string \| null`, and `poster_url?: string \| null`. |
-| `list_apps()` | `Promise<AppInfo[]>` | Lists installed apps with `status`, `is_verified`, and sanitized `volumes` (`folder_name`, `is_configured`—never host paths). |
+| `get_catalog()` | `Promise<CatalogAppEntry[]>` | Fetches verified entries from the active `SignedAppCatalog` (refreshed via `catalog_url` with cached/embedded fallback), including `coming_soon?: boolean`, `launch_url?: string \| null`, `poster_url?: string \| null`, optional `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, and `models`. |
+| `estimate_catalog_sizes(appIds?)` | `Promise<CatalogEstimateSizesResponse>` | Sends `catalog.estimate_sizes` (optionally scoped to `string[]` `appIds`) and returns host-aware pre-install remaining download bytes (`install_download_bytes`, deducting cached CAS blobs, shared runtimes, `uv`, and Python artifacts in `cached_reused_bytes`) separated from lazy runtime AI model totals (`models_total_bytes`, `models[]`). |
+| `list_apps()` | `Promise<AppInfo[]>` | Lists installed apps with `status`, `is_verified`, `has_ui`, and sanitized `volumes` (`folder_name`, `is_configured`—never host paths). |
 | `pull_app(imageRef, onProgress?, appId?)` | `Promise<AppPullOkResponse>` | Pulls a catalog-verified OCI app and streams `app.pull.progress` events (`percent` may be `number \| null`). |
 | `launch_app(appId, resetVolumes?, onProgress?)` | `Promise<AppLaunchOkResponse>` | Starts sandboxed worker (`resetVolumes` forces fresh `rfd` folder prompts). Optional `onProgress` receives `app.launch.progress` events (`runtime_download`, `runtime_extract`, `uv_bootstrap`, `python_standalone`, `uv_sync`, `sandbox_launch`) while remaining compatible with 1- and 2-argument calls. |
 | `reset_app_volumes(appId, volumeName?)` | `Promise<AppVolumesResetOkResponse>` | Clears persisted `authorized_volumes` entries in `paired_clients.db`. |
@@ -1133,7 +1460,7 @@ await initWasm();
 | `terminate_app(appIdOrJobId)` | `Promise<AppTerminateOkResponse>` | Terminates a running job and its OS sandbox. |
 | `list_paired_clients()` | `Promise<PairedClientSummary[]>` | Lists paired browser clients from `paired_clients.db`. |
 | `revoke_client(clientId?, origin?)` | `Promise<ClientRevokeOkResponse>` | Revokes paired client access. |
-| `get_settings()` / `set_developer_mode(enabled)` / `set_open_in_app_window(enabled)` / `set_open_dashboard_on_startup(enabled)` | `Promise<DaemonSettings>` | Reads or partially updates daemon UI settings (`developer_mode`, `open_in_app_window`, `open_dashboard_on_startup`, `daemon_version`, `appdata_dir`). |
+| `get_settings()` / `set_developer_mode(enabled)` / `set_open_in_app_window(enabled)` / `set_open_dashboard_on_startup(enabled)` / `set_language(language)` | `Promise<DaemonSettings>` | Reads or partially updates daemon UI settings (`developer_mode`, `open_in_app_window`, `open_dashboard_on_startup`, `language`, `daemon_version`, `appdata_dir`). `set_language` validates supported languages (`'en'`, `'uk'`) from loopback origins and triggers live OS tray refresh. |
 | `pick_appdata_dir()` / `reset_appdata_dir()` | `Promise<DaemonSettings>` | Loopback-only (`127.0.0.1` / `localhost`). `pick_appdata_dir()` opens the daemon's main-thread OS folder picker (`rfd`) to choose a custom `appdata_dir` root (rejects with `APPDATA_PICKER_CANCELLED` on cancel); `reset_appdata_dir()` restores `<root>/appdata`. |
 | `subscribe_logs(onEntryCallback)` | `Promise<LogsSubscribeOkResponse>` | Sends `logs.subscribe` and streams sanitized `logs.entry` (`{ timestamp_ms, level, source, message }`) frames; rejects with `DEV_MODE_REQUIRED` if Developer Mode is off. |
 | `unsubscribe_logs()` | `Promise<LogsUnsubscribeOkResponse>` | Sends `logs.unsubscribe` and clears the active log callback. |
@@ -1229,6 +1556,7 @@ Where `frame_len = 4 + N + M`. This allows Python workers (`memoryview`) and Rus
 | :--- | :--- | :--- |
 | `hardware.get_profile` | `hardware.profile` | Empty -> `HardwareProfile` (MsgPack) |
 | `catalog.get` | `catalog.ok` | Empty -> `CatalogAppEntry[]` (MsgPack) |
+| `catalog.estimate_sizes` | `catalog.estimate_sizes.ok`, `app.error` | `CatalogEstimateSizesRequest` (`app_ids?`) -> `CatalogEstimateSizesResponse` (`estimates[]` with `install_download_bytes`, `cached_reused_bytes`, `models_total_bytes`, `models[]`) |
 | `app.list` | `app.list.ok` | Empty -> `AppInfo[]` (MsgPack) |
 | `app.pull` | `app.pull.progress`, `app.pull.ok`, `app.error` | `AppPullRequest` -> Progress / OK (updating an existing app rejects `APP_IS_RUNNING` if active, swaps in the new version, cleans superseded version folders under `<apps_dir>/<app_id>/`, and preserves `<appdata_root>/<app_id>` and mounted host folders) |
 | `app.launch` | `app.launch.progress`, `app.launch.ok`, `app.error` | `AppLaunchRequest` -> `AppLaunchProgressFrame` (`stage`, `message`, `percent?`, `downloaded_bytes`, `total_bytes`) / `job_id` |
@@ -1237,9 +1565,11 @@ Where `frame_len = 4 + N + M`. This allows Python workers (`memoryview`) and Rus
 | `app.uninstall` | `app.uninstall.ok`, `app.error` | `AppUninstallRequest` (`app_id`, `remove_cache`) -> `AppUninstallOkResponse` (`app_id`, `removed_app_dirs`, `cleared_appdata`, `reset_volumes`; Control Center origin only; rejects `APP_IS_RUNNING`) |
 | `app.terminate` | `app.terminate.ok`, `app.error` | `AppTerminateRequest` -> OK |
 | `client.list` / `client.revoke` | `client.list.ok` / `client.revoke.ok` | Client management |
-| `settings.get` / `settings.set` | `settings.get.ok` / `settings.ok` | `DaemonSettings` (`developer_mode`, `open_in_app_window`, `open_dashboard_on_startup`, `daemon_version`, `appdata_dir`); `settings.set` accepts optional `reset_appdata_dir: bool` (loopback only) |
+| `settings.get` / `settings.set` | `settings.get.ok` / `settings.ok` | `DaemonSettings` (`developer_mode`, `open_in_app_window`, `open_dashboard_on_startup`, `daemon_version`, `appdata_dir`, `language`); `settings.set` accepts optional `reset_appdata_dir: bool` and `language` (`"en"` / `"uk"`) (loopback only) |
 | `settings.pick_appdata_dir` | `settings.ok`, `app.error` | Loopback-only (`127.0.0.1` / `localhost`). Opens native main-thread OS folder picker (`rfd`), creates and persists `appdata_dir`, and returns updated `DaemonSettings` |
-| `ui.open_url` | `ui.open_url.ok`, `app.error` | `UiOpenUrlRequest` -> `UiOpenUrlOkResponse` (loopback origins & loopback HTTP targets only) |
+| `ui.open_url` | `ui.open_url.ok`, `app.error` | `UiOpenUrlRequest` -> `UiOpenUrlOkResponse` (`opened_in_app_window`; loopback origins opening loopback HTTP targets or exact `SignedAppCatalog` `launch_url` external `https://` targets with `?lang=<code>` propagation in dedicated `wry` windows or browser tabs) |
+| `diagnostics.export` | `diagnostics.export.ok`, `app.error` | `DiagnosticsExportRequest` -> binary `[4B LE meta_len][MsgPack DiagnosticsExportMeta][raw .zip bytes]` redacted bundle (loopback only) |
+| `diagnostics.send` | `diagnostics.send.ok`, `app.error` | `DiagnosticsSendRequest` -> `DiagnosticsSendOkResponse` (`status_code`, `endpoint`, `redactions_applied`, `sent_bytes`) to configured `[diagnostics].report_url` |
 | `update.check` | `update.status`, `app.error` | Empty -> `UpdateStatusResponse` |
 | `update.apply` | `update.progress`, `update.restarting`, `app.error` | `UpdateApplyRequest` -> Progress / Restarting (Control Center origin only) |
 | `logs.subscribe` | `logs.subscribe.ok`, `logs.entry`, `app.error` | `LogsSubscribeRequest?` -> Replays bounded 200-entry redacted buffer and streams live `LogEntryFrame` (`timestamp_ms`, `level`, `source`, `message`); rejects with `DEV_MODE_REQUIRED` unless `developer_mode == true` and cancels active streams immediately if `settings.set` disables Developer Mode |
@@ -1308,6 +1638,7 @@ with JetPackClient() as client:
 * `send(frame: HybridFrame) -> None`: Serializes and writes a `HybridFrame`.
 * `send_frame(opcode, payload=b"", channel_id=0, correlation_id=None, target_worker=None) -> None`: Convenience wrapper constructing `FrameHeader` + `HybridFrame`.
 * `app_home -> Path`: Property returning the app's persistent isolated private data directory from `JETPACK_APP_HOME` (`<appdata_root>/<app_id>`), pre-mounted read-write on launch without any `rfd` prompt (raises `RuntimeError` if unset or empty).
+* `language -> str`: Read-only property reading `JETPACK_LANG` (injected by `jetpack-daemon` from the user's Control Center language setting, overriding static manifest `execution.env`), normalized to its lowercase ASCII primary BCP-47 subtag (`"uk-UA"` → `"uk"`) with deterministic `"en"` fallback for unset or malformed values.
 * `proxy_endpoint -> Optional[str]`: Property returning `JETPACK_PROXY_ENDPOINT` / `HTTP_PROXY` / `ALL_PROXY` when outbound network rules are granted.
 * `@opcode(name, *, request=None, response=None, binary=False, stream=False)` (or `@client.opcode(...)`) and `get_opcode_metadata(fn)`: Optional zero-dependency decorator (`sdks/python/jetpack_sdk/decorators.py`) attaching `__jetpack_opcode__` metadata inspected by `jetpack codegen` to generate `JetPackOpcodeMap` TypeScript contracts.
 
@@ -1584,17 +1915,42 @@ with JetPackClient() as client:
 url: https://jetpack-desktop.github.io/publishing/manifest-reference.md
 description: >-
   Strict app.toml manifest schema reference covering package, hardware,
-  runtimes, python_env, services, volumes, permissions, and execution.
+  runtimes, python_env, models, services, volumes, permissions, and execution.
 ---
 
 # Manifest Reference (`app.toml`)
 
 Every JetPack native application is governed by an `app.toml` manifest parsed into `AppManifest` (`crates/jetpack-common/src/manifest.rs`) with `#[serde(deny_unknown_fields)]`. Any unrecognized or misspelled field fails validation immediately.
 
-Validate any manifest locally with:
+Validate any manifest (or merged DevEnv overlay) locally with:
 
 ```bash
-jetpack-daemon --validate-manifest path/to/app.toml
+jetpack validate --env dev .
+jetpack validate --env prod app.toml
+# Equivalent daemon invocation:
+jetpack-daemon --validate-manifest path/to/app.toml --env dev
+```
+
+## DevEnv (`app.dev.toml`) vs ProdEnv (`app.toml`)
+
+Once an application is published to `SignedAppCatalog` (for example under `com.acme.ocr` or `io.jetpack.*`), `jetpack install-local` / `--install-local-app` blocks local installs using that catalog ID with `APP_SPOOFING_DETECTED`. Rather than editing `package.id` inside `app.toml`, keep your canonical **ProdEnv** manifest in `app.toml` and declare local **DevEnv** overrides in a sibling `app.dev.toml` file:
+
+* **`app.toml` (ProdEnv)**: Canonical production manifest used for store builds (`jetpack package --env prod` / `npm run package`). Ignores `app.dev.toml`.
+* **`app.dev.toml` (DevEnv)**: Optional partial overlay (`AppManifestOverride` in `crates/jetpack-common/src/manifest.rs`) also parsed with `#[serde(deny_unknown_fields, default)]`. Every section (`[package]`, `[hardware]`, `[runtimes.<name>]`, `[python_env]`, `[models.<name>]`, `[services.<name>]`, `[volumes.<name>]`, `[permissions]`, `[execution]`) is optional.
+* **Auto-derived `com.dev.<slug>` ID**: When `app.dev.toml` omits `[package].id` (or when `--env dev` is passed without `app.dev.toml`), `derive_dev_app_id` automatically derives `com.dev.<slug>` from `app.toml`'s `[package].id` so local DevEnv installs sit cleanly alongside a catalog-installed ProdEnv copy.
+* **Merge Semantics**: Maps (`execution.env`, `runtimes`, `models`, `services`, `volumes`, `python_env.backend_indexes`) deep-merge with base keys from `app.toml` (`app.dev.toml` adds or overrides keys while preserving others), while scalars and lists (`args`, `requirements`, `accelerators`, `architectures`, `filesystem_scopes`, `network_allowlist`) replace the base field when specified.
+* **Packaging Exclusions**: `app.dev.toml`, `.env`, and `.env.*` are automatically stripped from CAS tarballs (`--install-local-app`) and production OCI Image Layout layers (`--package-app` / `jetpack package`). Run `jetpack env check` (`npm run env:check`) to verify both environments cleanly.
+
+Example `app.dev.toml`:
+
+```toml
+[package]
+id = "com.dev.example-worker"
+name = "Example Compute Worker (Dev)"
+
+[execution.env]
+JETPACK_ENV = "dev"
+JETPACK_LOG_LEVEL = "debug"
 ```
 
 ## Complete Annotated Example
@@ -1604,7 +1960,7 @@ jetpack-daemon --validate-manifest path/to/app.toml
 id = "com.dev.example-worker"
 name = "Example Compute Worker"
 version = "0.1.0"
-description = "Annotated reference worker demonstrating all eight JetPack app.toml sections."
+description = "Annotated reference worker demonstrating all nine JetPack app.toml sections."
 authors = ["Your Name <dev@example.com>"]
 license = "MIT"
 homepage = "https://example.com/jetpack-worker"
@@ -1671,6 +2027,14 @@ graceful_shutdown_secs = 10
 
 [execution.env]
 JETPACK_LOG_LEVEL = "info"
+
+# Optional lazy runtime AI model disclosures (downloaded on first use, not during app.pull)
+# [models.whisper_large_v3]
+# name = "Whisper large-v3"
+# size_bytes = 3090000000
+# approximate = true
+# source = "https://huggingface.co/Systran/faster-whisper-large-v3"
+# trigger = "on_first_use"
 ```
 
 ***
@@ -1761,35 +2125,96 @@ JETPACK_LOG_LEVEL = "info"
 | `timeout_secs` | `u64` | No | Optional positive hint (must be `> 0` if set); workers stay running until explicitly stopped or session/daemon shutdown. |
 | `graceful_shutdown_secs` | `u64` | No | Grace period before `SIGKILL`/`TerminateProcess` (default `10`, must be `> 0`). |
 
+### 9. `[models.<name>]` (Optional)
+
+Declares AI model weights downloaded lazily during runtime usage (for example on first inference request rather than during initial `app.pull`), so the Control Center Store and `catalog.estimate_sizes` can display runtime model requirements separately from the initial install download size.
+
+| Field | Type | Required | Validation Rules |
+| :--- | :--- | :--- | :--- |
+| `name` | `string` | Yes | Non-empty human-readable display name shown in Store tooltips (no control chars). |
+| `size_bytes` | `u64` | Yes | Expected model footprint in bytes (must be `> 0`). |
+| `approximate` | `bool` | No | `false` default; set `true` when the byte size is an estimate (`~` prefix in UI). |
+| `source` | `string` | No | Optional `https://` (or loopback `http://`) download URL validated with `validate_index_url`. |
+| `trigger` | `string` | No | Optional human/machine hint describing when download happens (e.g. `"on_first_use"`, no control chars). |
+
 ---
 
 ---
 url: https://jetpack-desktop.github.io/publishing/cli-tools.md
 description: >-
-  Reference for the console jetpack developer CLI (init, mcp, codegen, validate,
-  install-local, package) and jetpack-daemon runtime/signing flags.
+  Reference for the console jetpack developer CLI (init, env, i18n, mcp,
+  codegen, validate, install-local, package) and jetpack-daemon runtime/signing
+  flags.
 ---
 
 # CLI Tools Reference
 
 JetPack provides two complementary binaries, both built together by `make release-daemon` and included in every release bundle (`JetPack.app/Contents/MacOS/` on macOS, `JetPack-windows-x64.zip` on Windows, and `JetPack-linux-x64.tar.gz` on Linux):
 
-* **`jetpack`** (`crates/jetpack-cli`) — Standalone console developer CLI for scaffolding AI-ready projects, running the local MCP server (`stdio`), generating TypeScript opcode contracts, validating manifests, and driving local installs/packaging.
+* **`jetpack`** (`crates/jetpack-cli`) — Standalone console developer CLI for scaffolding AI-ready two-environment projects, validating DevEnv/ProdEnv manifests, running the local MCP server (`stdio`), generating TypeScript opcode contracts, and driving local installs/packaging.
 * **`jetpack-daemon`** (`crates/jetpack-daemon`) — Native system-tray orchestrator and catalog operator binary.
 
 ## Console Developer CLI (`jetpack`)
 
-### `jetpack init <target_dir> [--app-id <id>] [--template <python|fullstack>]`
+### `jetpack init <target_dir> [--app-id <id>] [--dev-app-id <id>] [--template <python|fullstack>]`
 
-Scaffolds a ready-to-run JetPack project in `<target_dir>` with AI instructions (`AGENTS.md`, regular-file mirror `CLAUDE.md`, `.cursor/rules/jetpack.mdc`) and Agent Skills (`.agents/skills/create-jetpack-worker/SKILL.md`, `.agents/skills/add-binary-opcode/SKILL.md`, `.agents/skills/debug-pairing/SKILL.md`). Refuses to overwrite an existing `app.toml`.
+Scaffolds a ready-to-run two-environment JetPack project in `<target_dir>` with AI instructions (`AGENTS.md`, regular-file mirror `CLAUDE.md`, `.cursor/rules/jetpack.mdc`), Agent Skills (`.agents/skills/create-jetpack-worker/SKILL.md`, `.agents/skills/add-binary-opcode/SKILL.md`, `.agents/skills/add-translations/SKILL.md`, `.agents/skills/debug-pairing/SKILL.md`), DevEnv/ProdEnv manifests (`app.toml`, `app.dev.toml`, `.env.development`, `.env.production`), starter i18n (`locales/en.json` and `createI18n` in `fullstack`), and cross-platform `npm` scripts inside `package.json`. Refuses to overwrite an existing `app.toml`.
 
 ```bash
 # Python worker starter (default)
-jetpack init ./workers/my-ocr-worker --template python
+jetpack init ./workers/my-ocr-worker --app-id com.acme.my-ocr-worker --template python
 
-# Fullstack TypeScript (@jetpack-desktop/client) + Python worker starter
-jetpack init ./apps/my-ai-app --app-id com.dev.my-ai-app --template fullstack
+# Fullstack TypeScript (@jetpack-desktop/client) + Python worker starter with custom DevEnv ID
+jetpack init ./apps/my-ai-app --app-id com.acme.my-ai-app --dev-app-id com.dev.my-ai-app --template fullstack
 ```
+
+### `jetpack env <init|check>`
+
+Manages DevEnv (`app.dev.toml`, `.env.development`) and ProdEnv (`app.toml`, `.env.production`) overlays without touching `app.toml`:
+
+* `jetpack env init [path] [--dev-app-id <id>] [--prod-app-id <id>] [--force]` — Generates `app.dev.toml`, `.env.development`, and `.env.production` for an existing project (refusing to overwrite existing files unless `--force` is passed).
+* `jetpack env check [path]` — Resolves and validates both **ProdEnv** (`app.toml`) and **DevEnv** (`app.toml` + `app.dev.toml`), checks `.env.*` alignment, and verifies that DevEnv and ProdEnv resolve to distinct `package.id` values to prevent `APP_SPOOFING_DETECTED`.
+
+```bash
+jetpack env init ./workers/my-ocr-worker
+jetpack env check ./workers/my-ocr-worker
+```
+
+### `jetpack i18n <init|add|check|sync>`
+
+Manages flat JSON translation catalogs (`locales/*.json`) in pure Rust with English (`locales/en.json`) as the canonical base catalog:
+
+* `jetpack i18n init [path] [--locales-dir <dir>] [--force]` — Creates starter `locales/en.json` (defaults `--locales-dir` to `locales`). Refuses to overwrite unless `--force` is passed.
+* `jetpack i18n add <lang> [path] [--locales-dir <dir>] [--force]` — Validates and normalizes `<lang>` to its lowercase ASCII primary BCP-47 subtag (e.g. `uk-UA` → `uk`, rejecting `en`, path traversal, and invalid tags) and creates or tops up `locales/<lang>.json` from `locales/en.json`.
+* `jetpack i18n check [path] [--locales-dir <dir>] [--strict]` — Validates valid flat `Record<string, string>` JSON, non-empty `en.json` values, orphan keys, and identical `{placeholder}` tokens across all secondary catalogs. Missing or empty keys in secondary locales emit warnings by default, or fail non-zero when `--strict` is passed.
+* `jetpack i18n sync [path] [--locales-dir <dir>] [--prune]` — Synchronizes secondary `<lang>.json` catalogs against `en.json` in sorted key order, preserving existing non-empty translations and optionally removing orphan keys with `--prune`.
+
+```bash
+jetpack i18n init .
+jetpack i18n add uk .
+jetpack i18n check . --strict
+jetpack i18n sync . --prune
+```
+
+### Unified Developer `npm` Scripts (`package.json`)
+
+Every project scaffolded by `jetpack init` or `jetpack-daemon --init-app` (both `python` and `fullstack` templates) includes a cross-platform `package.json` runnable identically on macOS, Linux, and Windows (`cmd.exe` / PowerShell):
+
+| Script | Underlying Command | Purpose |
+| :--- | :--- | :--- |
+| `npm run sdk:install` | Cross-platform `uv sync` (or `pip install -e .`) + `npm install` (in `fullstack`) | Install Python and TypeScript SDK dependencies. |
+| `npm run sdk:update` | `uv sync --upgrade-package jetpack-sdk` + `npm update @jetpack-desktop/client` (in `fullstack`) | Upgrade JetPack worker and frontend SDKs. |
+| `npm run validate` | `jetpack validate --env dev` | Validate merged DevEnv (`app.toml` + `app.dev.toml`). |
+| `npm run validate:prod` | `jetpack validate --env prod` | Validate strict ProdEnv (`app.toml` only). |
+| `npm run env:check` | `jetpack env check` | Verify DevEnv/ProdEnv parity and non-colliding `package.id`. |
+| `npm run i18n:check` | `jetpack i18n check .` | Validate `locales/en.json` and secondary translation catalogs. |
+| `npm run i18n:sync` | `jetpack i18n sync .` | Synchronize missing keys cleanly across `locales/*.json`. |
+| `npm run codegen` | `jetpack codegen --worker worker.py --out ...` | Generate strict `JetPackOpcodeMap` TypeScript contracts. |
+| `npm run typecheck` | `tsc --noEmit` *(fullstack template)* | Type-check frontend TypeScript against `JetPackOpcodeMap`. |
+| `npm run install:local` | `jetpack install-local . --env dev` | Install DevEnv worker into local user-space CAS without spoofing collisions. |
+| `npm run dev` | `jetpack validate --env dev && jetpack install-local . --env dev` *(+ `typecheck` in fullstack)* | Validate and refresh local DevEnv install during iteration. |
+| `npm run build` | `jetpack validate --env prod` *(+ `typecheck` in fullstack)* | Verify production manifest and types before packaging. |
+| `npm run package` | `jetpack validate --env prod && jetpack package . --out dist/oci` | Build ProdEnv OCI Image Layout v1.0.0 bundle (stripping `app.dev.toml` and `.env*`). |
 
 ### `jetpack mcp`
 
@@ -1800,8 +2225,8 @@ Exposes 5 tools:
 * `search_docs(query, max_results?)` — Searches embedded/local JetPack SDK, security, and `app.toml` docs.
 * `get_daemon_status()` — Checks daemon health, version, `127.0.0.1` WebSocket reachability, paired origins, and running workers.
 * `read_worker_logs(app_id, lines?)` — Tails live or offline `worker.log` / `daemon.log` lines and crash tracebacks with sensitive token/key redaction.
-* `validate_manifest(path)` — Validates `app.toml` against the current `AppManifest` schema.
-* `scaffold_app(target_dir, app_id?, template?)` — Scaffolds a `python` or `fullstack` project with AI rules and Agent Skills.
+* `validate_manifest(path, env?)` — Validates `app.toml` against `AppManifest` (`env = "prod"`, default) or merges `app.dev.toml` (`env = "dev"`), returning `env`, optional `dev_overlay_path`, `models`, `services`, `volumes`, `runtimes`, `gpu_access`, and `model_cache`.
+* `scaffold_app(target_dir, app_id?, dev_app_id?, template?)` — Scaffolds a two-environment `python` or `fullstack` project with DevEnv/ProdEnv files, `package.json` scripts, AI rules, and Agent Skills.
 
 ### `jetpack codegen [--worker <path>] [--out <path>] [--strict]`
 
@@ -1815,21 +2240,22 @@ jetpack codegen --worker worker.py --out src/jetpack-env.d.ts --strict
 * `--out <path>`: Output TypeScript `.d.ts` file path (defaults to `jetpack-env.d.ts`).
 * `--strict`: Exit non-zero if zero opcodes are discovered.
 
-### `jetpack validate [path]`
+### `jetpack validate [path] [--env <prod|dev>]`
 
-Validates `app.toml` (defaults to `app.toml` in the current directory, or `<dir>/app.toml` when a directory path is passed) using `#[serde(deny_unknown_fields)]` and semantic security checks:
+Validates `app.toml` (defaults to `app.toml` in the current directory, or `<dir>/app.toml` when a directory path is passed) using `#[serde(deny_unknown_fields)]` and semantic security checks. Pass `--env dev` to merge and validate `app.dev.toml` (default is `prod`):
 
 ```bash
-jetpack validate ./workers/my-ocr-worker/app.toml
+jetpack validate ./workers/my-ocr-worker --env dev
+jetpack validate ./workers/my-ocr-worker/app.toml --env prod
 ```
 
-### `jetpack install-local` (`path`)
+### `jetpack install-local [path] [--env <dev|prod>]`
 
-Delegates to `jetpack-daemon --install-local-app <path>` to package and install a local developer worker (including any built `ui/` static directory) directly into `<root>/blobs/sha256/` and `<root>/apps/<app-id>/<version>/` in unverified developer mode (`is_verified = false`, restricted to `127.0.0.1` / `localhost`). Defaults `path` to `.`.
+Delegates to `jetpack-daemon --install-local-app <path> --env <dev|prod>` to package and install a local developer worker (including any built `ui/` static directory) directly into `<root>/blobs/sha256/` and `<root>/apps/<app-id>/<version>/` in unverified developer mode (`is_verified = false`, restricted to `127.0.0.1` / `localhost`). Defaults `path` to `.` and automatically selects `dev` when `app.dev.toml` is present (unless `--env prod` is explicitly passed).
 
-### `jetpack package` (`path --out <bundle_dir> --oci-ref <ref>`)
+### `jetpack package [path] --out <bundle_dir> [--oci-ref <ref>] [--env <prod|dev>]`
 
-Delegates to `jetpack-daemon --package-app` to package a validated project—alongside its built `ui/` static frontend (`ui/index.html`, `ui/assets/*`) if present—into an OCI Image Layout v1.0.0 bundle (automatically excluding `AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.agents/`, `jetpack-env.d.ts`, `node_modules/`, `target/`, `.git/`, `.venv/`, `__pycache__/`, symlinks, and secret files). Defaults `path` to `.`.
+Delegates to `jetpack-daemon --package-app` to package a validated project—alongside its built `ui/` static frontend (`ui/index.html`, `ui/assets/*`) if present—into an OCI Image Layout v1.0.0 bundle (defaults to `--env prod`; automatically excluding `app.dev.toml`, `.env`, `.env.*`, `AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.agents/`, `jetpack-env.d.ts`, `node_modules/`, `target/`, `.git/`, `.venv/`, `__pycache__/`, symlinks, and secret files). Defaults `path` to `.`.
 
 ***
 
@@ -1837,7 +2263,7 @@ Delegates to `jetpack-daemon --package-app` to package a validated project—alo
 
 ### `--init-app <target_dir>`
 
-Scaffolds a ready-to-run starter Python worker project in `<target_dir>` using the same shared template builder as `jetpack init` (including `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/jetpack.mdc`, and `.agents/skills/`, and refusing to overwrite an existing `app.toml`):
+Scaffolds a ready-to-run starter Python worker project in `<target_dir>` using the same shared template builder as `jetpack init` (including `app.toml`, `app.dev.toml`, `.env.development`, `.env.production`, `package.json` developer scripts, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/jetpack.mdc`, and `.agents/skills/`, refusing to overwrite an existing `app.toml`):
 
 ```bash
 jetpack-daemon --init-app ./workers/my-ocr-worker
@@ -1845,43 +2271,48 @@ jetpack-daemon --init-app ./workers/my-ocr-worker
 
 Creates:
 
-* `app.toml` — Validated starter manifest using a non-official `com.dev.<slug>` ID (`com.dev.my-ocr-worker`).
+* `app.toml` — Validated ProdEnv starter manifest.
+* `app.dev.toml` — Strict DevEnv partial overlay using a non-official `com.dev.<slug>` ID (`com.dev.my-ocr-worker-dev`).
+* `.env.development` and `.env.production` — Frontend environment defaults (`VITE_JETPACK_ENV`, `VITE_JETPACK_APP_ID`, `VITE_JETPACK_DAEMON_PORT`).
+* `package.json` — Cross-platform unified developer `npm` scripts (`validate`, `env:check`, `install:local`, `dev`, `package`, `sdk:install`, `sdk:update`).
 * `worker.py` — Executable (`0755` on Unix) Python worker using `jetpack_sdk.JetPackClient`.
 * `pyproject.toml` — Project metadata (`requires-python = ">=3.12"`, `jetpack-sdk` dependency).
-* `README.md` — Project-specific validation, local install, and packaging commands.
+* `README.md` — Project-specific validation, DevEnv/ProdEnv, local install, and packaging commands.
 * `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/jetpack.mdc`, and `.agents/skills/*` — AI agent instructions and workflows (automatically excluded from OCI packaging).
 
-### `--validate-manifest <path>`
+### `--validate-manifest <path> [--env <prod|dev>]`
 
-Parses an `app.toml` file with `#[serde(deny_unknown_fields)]` and runs all semantic and security checks:
+Parses `app.toml` (and merges sibling `app.dev.toml` when `--env dev` is passed) with `#[serde(deny_unknown_fields)]` and runs all semantic and security checks:
 
 ```bash
-jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml
+jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml --env dev
 ```
 
-### `--install-local-app <source_dir>`
+### `--install-local-app <source_dir> [--env <dev|prod>]`
 
 Validates, packages, and installs a local developer worker (plus any `ui/` bundle) directly into `<root>/blobs/sha256/` and `<root>/apps/<app-id>/<version>/` in unverified developer mode (`is_verified = false`):
 
 ```bash
-jetpack-daemon --install-local-app ./workers/my-ocr-worker
+jetpack-daemon --install-local-app ./workers/my-ocr-worker --env dev
 ```
 
-* Blocks official `SignedAppCatalog` IDs (`APP_SPOOFING_DETECTED`).
+* Automatically uses DevEnv (`app.dev.toml`, falling back to `derive_dev_app_id`) when `app.dev.toml` exists or `--env dev` is passed, preventing `APP_SPOOFING_DETECTED` collisions against already-published `SignedAppCatalog` apps.
+* Still strictly blocks official `SignedAppCatalog` IDs (`APP_SPOOFING_DETECTED`) whenever the effective ID matches the signed catalog.
 * Displays the app with an `UNVERIFIED / LOCAL DEV` badge in Control Center, automatically discovers `<root>/apps/<app-id>/<version>/ui/index.html` for `/apps/<app-id>/`, and restricts WebSocket origins to `127.0.0.1` / `localhost`.
 
-### `--package-app <source_dir> --out <bundle_dir> [--oci-ref <ref>]`
+### `--package-app <source_dir> --out <bundle_dir> [--oci-ref <ref>] [--env <prod|dev>]`
 
-Packages a validated worker directory (including optional `ui/` static assets served dynamically at `/apps/<app-id>/`) into an ORAS-compatible **OCI Image Layout v1.0.0** directory (`index.json` with `org.opencontainers.image.ref.name`) and prints `manifest_sha256`, the `oras cp --from-oci-layout` push command, `oras manifest fetch --descriptor` digest check, and a `CatalogAppEntry` JSON snippet:
+Packages a validated worker directory (including optional `ui/` static assets served dynamically at `/apps/<app-id>/`) into an ORAS-compatible **OCI Image Layout v1.0.0** directory (`index.json` with `org.opencontainers.image.ref.name`, defaulting to `--env prod`) and prints `manifest_sha256`, the `oras cp --from-oci-layout` push command, `oras manifest fetch --descriptor` digest check, and a `CatalogAppEntry` JSON snippet (including computed `install_size_bytes`, `install_size_approximate`, and mapped `models` disclosures from `app.toml`):
 
 ```bash
 jetpack-daemon \
   --package-app ./workers/my-ocr-worker \
   --out ./dist/my-ocr-worker-oci \
-  --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0
+  --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 \
+  --env prod
 ```
 
-Automatically strips `*.key`, `*.pem`, `*.secret`, `jetpack-root-signing*`, `node_modules/`, `target/`, `.git/`, `.venv/`, `__pycache__/`, and symlinks so build caches, secrets, and unsafe links cannot leak into published layers.
+Automatically strips `app.dev.toml`, `.env`, `.env.*`, `*.key`, `*.pem`, `*.secret`, `jetpack-root-signing*`, `node_modules/`, `target/`, `.git/`, `.venv/`, `__pycache__/`, and symlinks so local development overrides, build caches, secrets, and unsafe links cannot leak into published layers.
 
 ## Catalog Operator Commands
 
@@ -2035,12 +2466,15 @@ This guide covers packaging a validated worker as a multi-arch OCI Image Layout 
 
 ## 1. Developer Workflow: Packaging & Pushing to OCI
 
-### Step 1: Validate Your Manifest
+### Step 1: Separate Local DevEnv (`app.dev.toml`) & Validate ProdEnv (`app.toml`)
 
-Ensure `app.toml` passes strict schema and security checks:
+If your application is already published in `SignedAppCatalog`, keep developing locally using `app.dev.toml` (`package.id = "com.dev.<slug>"`) and `npm run install:local` (`jetpack install-local . --env dev`). Never manually change `[package].id` inside `app.toml` to bypass `APP_SPOOFING_DETECTED`—keep your canonical catalog ID in `app.toml` and verify both environments before release:
 
 ```bash
-jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml
+jetpack env check ./workers/my-ocr-worker
+jetpack validate ./workers/my-ocr-worker --env prod
+# Equivalent daemon invocation:
+jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml --env prod
 ```
 
 ### Step 2: Package an OCI Image Layout v1.0.0 Bundle
@@ -2048,10 +2482,11 @@ jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml
 ```bash
 jetpack package ./workers/my-ocr-worker \
   --out ./dist/my-ocr-worker-oci \
-  --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0
+  --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 \
+  --env prod
 ```
 
-*(Equivalent daemon invocation: `jetpack-daemon --package-app ./workers/my-ocr-worker --out ./dist/my-ocr-worker-oci --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0`.)*
+*(Equivalent `npm` script inside scaffolded projects: `npm run package`, or daemon invocation: `jetpack-daemon --package-app ./workers/my-ocr-worker --out ./dist/my-ocr-worker-oci --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 --env prod`. `app.dev.toml`, `.env`, and `.env.*` are automatically stripped from the bundle.)*
 
 Output bundle structure:
 

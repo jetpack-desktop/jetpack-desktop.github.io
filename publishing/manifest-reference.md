@@ -2,17 +2,42 @@
 url: https://jetpack-desktop.github.io/publishing/manifest-reference.md
 description: >-
   Strict app.toml manifest schema reference covering package, hardware,
-  runtimes, python_env, services, volumes, permissions, and execution.
+  runtimes, python_env, models, services, volumes, permissions, and execution.
 ---
 
 # Manifest Reference (`app.toml`)
 
 Every JetPack native application is governed by an `app.toml` manifest parsed into `AppManifest` (`crates/jetpack-common/src/manifest.rs`) with `#[serde(deny_unknown_fields)]`. Any unrecognized or misspelled field fails validation immediately.
 
-Validate any manifest locally with:
+Validate any manifest (or merged DevEnv overlay) locally with:
 
 ```bash
-jetpack-daemon --validate-manifest path/to/app.toml
+jetpack validate --env dev .
+jetpack validate --env prod app.toml
+# Equivalent daemon invocation:
+jetpack-daemon --validate-manifest path/to/app.toml --env dev
+```
+
+## DevEnv (`app.dev.toml`) vs ProdEnv (`app.toml`)
+
+Once an application is published to `SignedAppCatalog` (for example under `com.acme.ocr` or `io.jetpack.*`), `jetpack install-local` / `--install-local-app` blocks local installs using that catalog ID with `APP_SPOOFING_DETECTED`. Rather than editing `package.id` inside `app.toml`, keep your canonical **ProdEnv** manifest in `app.toml` and declare local **DevEnv** overrides in a sibling `app.dev.toml` file:
+
+* **`app.toml` (ProdEnv)**: Canonical production manifest used for store builds (`jetpack package --env prod` / `npm run package`). Ignores `app.dev.toml`.
+* **`app.dev.toml` (DevEnv)**: Optional partial overlay (`AppManifestOverride` in `crates/jetpack-common/src/manifest.rs`) also parsed with `#[serde(deny_unknown_fields, default)]`. Every section (`[package]`, `[hardware]`, `[runtimes.<name>]`, `[python_env]`, `[models.<name>]`, `[services.<name>]`, `[volumes.<name>]`, `[permissions]`, `[execution]`) is optional.
+* **Auto-derived `com.dev.<slug>` ID**: When `app.dev.toml` omits `[package].id` (or when `--env dev` is passed without `app.dev.toml`), `derive_dev_app_id` automatically derives `com.dev.<slug>` from `app.toml`'s `[package].id` so local DevEnv installs sit cleanly alongside a catalog-installed ProdEnv copy.
+* **Merge Semantics**: Maps (`execution.env`, `runtimes`, `models`, `services`, `volumes`, `python_env.backend_indexes`) deep-merge with base keys from `app.toml` (`app.dev.toml` adds or overrides keys while preserving others), while scalars and lists (`args`, `requirements`, `accelerators`, `architectures`, `filesystem_scopes`, `network_allowlist`) replace the base field when specified.
+* **Packaging Exclusions**: `app.dev.toml`, `.env`, and `.env.*` are automatically stripped from CAS tarballs (`--install-local-app`) and production OCI Image Layout layers (`--package-app` / `jetpack package`). Run `jetpack env check` (`npm run env:check`) to verify both environments cleanly.
+
+Example `app.dev.toml`:
+
+```toml
+[package]
+id = "com.dev.example-worker"
+name = "Example Compute Worker (Dev)"
+
+[execution.env]
+JETPACK_ENV = "dev"
+JETPACK_LOG_LEVEL = "debug"
 ```
 
 ## Complete Annotated Example
@@ -22,7 +47,7 @@ jetpack-daemon --validate-manifest path/to/app.toml
 id = "com.dev.example-worker"
 name = "Example Compute Worker"
 version = "0.1.0"
-description = "Annotated reference worker demonstrating all eight JetPack app.toml sections."
+description = "Annotated reference worker demonstrating all nine JetPack app.toml sections."
 authors = ["Your Name <dev@example.com>"]
 license = "MIT"
 homepage = "https://example.com/jetpack-worker"
@@ -89,6 +114,14 @@ graceful_shutdown_secs = 10
 
 [execution.env]
 JETPACK_LOG_LEVEL = "info"
+
+# Optional lazy runtime AI model disclosures (downloaded on first use, not during app.pull)
+# [models.whisper_large_v3]
+# name = "Whisper large-v3"
+# size_bytes = 3090000000
+# approximate = true
+# source = "https://huggingface.co/Systran/faster-whisper-large-v3"
+# trigger = "on_first_use"
 ```
 
 ***
@@ -178,3 +211,15 @@ JETPACK_LOG_LEVEL = "info"
 | `ipc_transport` | `string` | No | `"auto"` (default), `"unix_socket"`, or `"named_pipe"`. |
 | `timeout_secs` | `u64` | No | Optional positive hint (must be `> 0` if set); workers stay running until explicitly stopped or session/daemon shutdown. |
 | `graceful_shutdown_secs` | `u64` | No | Grace period before `SIGKILL`/`TerminateProcess` (default `10`, must be `> 0`). |
+
+### 9. `[models.<name>]` (Optional)
+
+Declares AI model weights downloaded lazily during runtime usage (for example on first inference request rather than during initial `app.pull`), so the Control Center Store and `catalog.estimate_sizes` can display runtime model requirements separately from the initial install download size.
+
+| Field | Type | Required | Validation Rules |
+| :--- | :--- | :--- | :--- |
+| `name` | `string` | Yes | Non-empty human-readable display name shown in Store tooltips (no control chars). |
+| `size_bytes` | `u64` | Yes | Expected model footprint in bytes (must be `> 0`). |
+| `approximate` | `bool` | No | `false` default; set `true` when the byte size is an estimate (`~` prefix in UI). |
+| `source` | `string` | No | Optional `https://` (or loopback `http://`) download URL validated with `validate_index_url`. |
+| `trigger` | `string` | No | Optional human/machine hint describing when download happens (e.g. `"on_first_use"`, no control chars). |

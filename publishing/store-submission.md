@@ -11,12 +11,15 @@ This guide covers packaging a validated worker as a multi-arch OCI Image Layout 
 
 ## 1. Developer Workflow: Packaging & Pushing to OCI
 
-### Step 1: Validate Your Manifest
+### Step 1: Separate Local DevEnv (`app.dev.toml`) & Validate ProdEnv (`app.toml`)
 
-Ensure `app.toml` passes strict schema and security checks:
+If your application is already published in `SignedAppCatalog`, keep developing locally using `app.dev.toml` (`package.id = "com.dev.<slug>"`) and `npm run install:local` (`jetpack install-local . --env dev`). Never manually change `[package].id` inside `app.toml` to bypass `APP_SPOOFING_DETECTED`—keep your canonical catalog ID in `app.toml` and verify both environments before release:
 
 ```bash
-jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml
+jetpack env check ./workers/my-ocr-worker
+jetpack validate ./workers/my-ocr-worker --env prod
+# Equivalent daemon invocation:
+jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml --env prod
 ```
 
 ### Step 2: Package an OCI Image Layout v1.0.0 Bundle
@@ -24,10 +27,11 @@ jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml
 ```bash
 jetpack package ./workers/my-ocr-worker \
   --out ./dist/my-ocr-worker-oci \
-  --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0
+  --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 \
+  --env prod
 ```
 
-*(Equivalent daemon invocation: `jetpack-daemon --package-app ./workers/my-ocr-worker --out ./dist/my-ocr-worker-oci --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0`.)*
+*(Equivalent `npm` script inside scaffolded projects: `npm run package`, or daemon invocation: `jetpack-daemon --package-app ./workers/my-ocr-worker --out ./dist/my-ocr-worker-oci --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 --env prod`. `app.dev.toml`, `.env`, and `.env.*` are automatically stripped from the bundle.)*
 
 Output bundle structure:
 

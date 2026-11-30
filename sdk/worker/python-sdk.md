@@ -58,6 +58,7 @@ with JetPackClient() as client:
 * `send(frame: HybridFrame) -> None`: Serializes and writes a `HybridFrame`.
 * `send_frame(opcode, payload=b"", channel_id=0, correlation_id=None, target_worker=None) -> None`: Convenience wrapper constructing `FrameHeader` + `HybridFrame`.
 * `app_home -> Path`: Property returning the app's persistent isolated private data directory from `JETPACK_APP_HOME` (`<appdata_root>/<app_id>`), pre-mounted read-write on launch without any `rfd` prompt (raises `RuntimeError` if unset or empty).
+* `language -> str`: Read-only property reading `JETPACK_LANG` (injected by `jetpack-daemon` from the user's Control Center language setting, overriding static manifest `execution.env`), normalized to its lowercase ASCII primary BCP-47 subtag (`"uk-UA"` → `"uk"`) with deterministic `"en"` fallback for unset or malformed values.
 * `proxy_endpoint -> Optional[str]`: Property returning `JETPACK_PROXY_ENDPOINT` / `HTTP_PROXY` / `ALL_PROXY` when outbound network rules are granted.
 * `@opcode(name, *, request=None, response=None, binary=False, stream=False)` (or `@client.opcode(...)`) and `get_opcode_metadata(fn)`: Optional zero-dependency decorator (`sdks/python/jetpack_sdk/decorators.py`) attaching `__jetpack_opcode__` metadata inspected by `jetpack codegen` to generate `JetPackOpcodeMap` TypeScript contracts.
 

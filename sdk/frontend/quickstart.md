@@ -33,6 +33,10 @@ try {
     appId: 'io.jetpack.media-converter',
     daemonPort: 9470,
     downloadUrl: 'https://github.com/jetpack-desktop/releases/releases/latest',
+    posterUrl: 'https://example.com/media-converter-poster.webp',
+    onDaemonReconnect: (reconnectedClient) => {
+      console.log('JetPack daemon started and connected:', reconnectedClient.getAppId());
+    },
     controlBar: {
       appName: 'FFmpeg Media Converter',
       warnOnUnsavedWork: () => hasActiveUnsavedWork(),
@@ -73,12 +77,40 @@ try {
 
 ### What `connectAndEnsureApp()` Automates
 
-1. **Loopback Liveness & Cold-Visit Probe (`GET /health`)**: Probes `http://127.0.0.1:<daemonPort>/health` (bounded by `healthProbeTimeoutMs = 2000` by default). If `jetpack-daemon` is not installed or not running, `connectAndEnsureApp()` rejects immediately with `JetPackClientError('DAEMON_NOT_RUNNING', ..., { downloadUrl })` **without** triggering an unhandled `jetpack://pair` deep link, and updates `JetPackControlBar` to `'Error'` with a sanitized HTTPS **"Download JetPack"** link.
-2. **WASM Initialization & Identity**: Loads `jetpack-wasm` and restores (or creates) `WasmClientIdentity` (`Ed25519` + `X25519` keys persisted in `localStorage`).
-3. **Auto-Pairing (`autoPair: true`) & WebSocket Session**: If `/health` reports `origin_paired: false` (with W3C Private Network Access headers) or the initial `ClientHello` fails because the origin is unpaired, generates `jetpack://pair?client_id=...&pubkey=...&origin=...`, invokes `onPairingUri(uri)`, triggers the deep link (unless `disableAutoDeepLink: true`), and polls until approved or `pairingTimeoutMs` (`60000ms` default) elapses, then completes the encrypted `X25519` / `Ed25519` handshake on `ws://127.0.0.1:9470`.
-4. **Install & Provision Check**: Queries `list_apps()`. If `appId` is missing, resolves `ociReference` from options or `get_catalog()` (verified `SignedAppCatalog`) and runs `pull_app()`, forwarding download, extraction, and environment stages (`oci_layer`, `runtime_download`, `runtime_extract`, `uv_bootstrap`, `python_standalone`, `uv_sync`) to `onProgress` (`percent` is `number | null`).
-5. **Worker Boot**: Calls `launch_app(appId, resetVolumes, onProgress)` if the worker is not already `Running` (or attaches this WebSocket session to the running worker), forwarding any just-in-time `runtime_*` / `uv_*` / `sandbox_launch` `app.launch.progress` updates to `onProgress`.
-6. **SDK Top Control Bar (`JetPackControlBar`)**: In browser environments (unless `controlBar: false`), automatically mounts an isolated Shadow-DOM top bar displaying the JetPack logo, app name, live status pill (`Connecting`, `Running`, `Stopped`, `Error`), `"Control Center"` link, optional `"Download JetPack"` link (on `DAEMON_NOT_RUNNING`), and `"Stop"` action.
+1. **Loopback Liveness, Cold-Visit Probe (`GET /health`) & Blocking Install-Gate Overlay**: Probes `http://127.0.0.1:<daemonPort>/health` (bounded by `healthProbeTimeoutMs = 2000` by default). If `jetpack-daemon` is not installed or not running, `connectAndEnsureApp()` rejects immediately with `JetPackClientError('DAEMON_NOT_RUNNING', ..., { downloadUrl })` **without** triggering an unhandled `jetpack://pair` deep link, transitions `JetPackControlBar` to `'Error'` with a sanitized HTTPS **"Download JetPack"** link, and displays a full-viewport blurred install-gate overlay (unless `installBanner: false`) with the app poster, an install prompt, and a curved dashed SVG arrow pointing straight at **"Download JetPack"**. While `autoReconnectOnDaemonStart !== false` in browser DOM environments, the client polls `/health` (`daemonPollIntervalMs`, default `2000ms`), automatically re-runs `connectAndEnsureApp()` once JetPack responds `200 OK`, dismisses the overlay, and invokes `onDaemonReconnect(client)`.
+2. **Environment Resolution (`DevEnv` vs `ProdEnv`)**: When `env` (`'dev' | 'prod' | 'auto'`) or `environments` (`{ dev, prod }`) is provided, `connectAndEnsureApp()` resolves per-environment overrides (`appId`, `origin`, `daemonPort`, `wsUrl`, `controlBar`, `logTerminal`, etc.). When `env === 'dev'` and `environments.dev.appId` is omitted, it automatically derives `com.dev.<slug>` from `prod.appId` (via `deriveDevAppId()`), matching `app.dev.toml` without colliding with published `SignedAppCatalog` entries (`APP_SPOOFING_DETECTED`). Plain `{ appId }` calls without `env`/`environments` remain 100% unchanged and always resolve to `'prod'`.
+3. **WASM Initialization & Identity**: Loads `jetpack-wasm` and restores (or creates) `WasmClientIdentity` (`Ed25519` + `X25519` keys persisted in `localStorage`).
+4. **Auto-Pairing (`autoPair: true`) & WebSocket Session**: If `/health` reports `origin_paired: false` (with W3C Private Network Access headers) or the initial `ClientHello` fails because the origin is unpaired, generates `jetpack://pair?client_id=...&pubkey=...&origin=...`, invokes `onPairingUri(uri)`, triggers the deep link (unless `disableAutoDeepLink: true`), and polls until approved or `pairingTimeoutMs` (`60000ms` default) elapses, then completes the encrypted `X25519` / `Ed25519` handshake on `ws://127.0.0.1:9470`.
+5. **Install & Provision Check**: Queries `list_apps()`. If `appId` is missing, resolves `ociReference` from options or `get_catalog()` (verified `SignedAppCatalog`, where host-aware pre-install size estimates via `estimate_catalog_sizes()` separate initial download bytes from lazy `[models.<name>]` runtime weights) and runs `pull_app()`, forwarding download, extraction, and environment stages (`oci_layer`, `runtime_download`, `runtime_extract`, `uv_bootstrap`, `python_standalone`, `uv_sync`) to `onProgress` (`percent` is `number | null`).
+6. **Worker Boot**: Calls `launch_app(appId, resetVolumes, onProgress)` if the worker is not already `Running` (or attaches this WebSocket session to the running worker), forwarding any just-in-time `runtime_*` / `uv_*` / `sandbox_launch` `app.launch.progress` updates to `onProgress`.
+7. **Single Active SDK Top Control Bar (`JetPackControlBar`)**: In browser environments (unless `controlBar: false`), automatically mounts an isolated Shadow-DOM top bar displaying the JetPack logo, app name, a **`DEV`** badge when the resolved environment is `'dev'`, live status pill (`Connecting`, `Running`, `Stopped`, `Error`), `"Control Center"` link, optional `"Download JetPack"` link (on `DAEMON_NOT_RUNNING`), and a single context-aware **`Launch` / `Stop`** action button (enabled **`Stop`** while `'Running'`, enabled **`Launch`** while `'Stopped'` to relaunch or reconnect, and disabled **`Launch`** while `'Connecting'` or `'Error'`). Both `JetPackControlBar` and `JetPackLogTerminal` enforce a strict per-document singleton invariant so reconnecting or creating a new client after connection loss never renders duplicate bars.
+
+### Two-Environment Setup (`DevEnv` & `ProdEnv`)
+
+Pair `app.toml` + `app.dev.toml` on the worker side with `env` + `environments` in your frontend (and `.env.development` / `.env.production` generated by `jetpack init --template fullstack`):
+
+```typescript
+import { JetPackAppClient } from '@jetpack-desktop/client';
+
+const client = new JetPackAppClient();
+
+await client.connectAndEnsureApp({
+  env: 'auto', // Reads VITE_JETPACK_ENV, JETPACK_ENV, import.meta.env.DEV/PROD, NODE_ENV
+  environments: {
+    dev: {
+      appId: import.meta.env.VITE_JETPACK_APP_ID ?? 'com.dev.ocr', // Optional: auto-derives com.dev.ocr from prod.appId
+      origin: 'http://127.0.0.1:5173',
+      logTerminal: { developerMode: true },
+    },
+    prod: {
+      appId: 'com.acme.ocr',
+      origin: 'https://ocr.acme.example',
+    },
+  },
+});
+
+console.log('Active app:', client.getAppId(), 'env:', client.getEnvironment()); // "com.dev.ocr" / "dev"
+```
 
 ## 2. Send Correlated Zero-Copy Binary Requests (`request`)
 
@@ -100,7 +132,7 @@ const jsonSummary = JSON.parse(new TextDecoder().decode(response.payload));
 console.log('Probe result:', jsonSummary);
 ```
 
-Under the hood, `request()` assigns a monotonic `correlation_id`, encrypts the `HybridFrame` with `ChaCha20-Poly1305`, and resolves once the worker replies with the matching `correlation_id` (or rejects on `app.error` / `system.error` / `REQUEST_TIMEOUT`). Launched workers stay running until explicitly stopped by the user or daemon/session teardown; if the worker is stopped externally (for example from Control Center or the system tray) or exits (`"app.worker.stopped"`), `JetPackControlBar` switches to `'Stopped'` with a `"Relaunch"` button and `request()` transparently wakes the worker via `ensureWorkerRunning()` on your next action.
+Under the hood, `request()` assigns a monotonic `correlation_id`, encrypts the `HybridFrame` with `ChaCha20-Poly1305`, and resolves once the worker replies with the matching `correlation_id` (or rejects on `app.error` / `system.error` / `REQUEST_TIMEOUT`). Launched workers stay running until explicitly stopped by the user or daemon/session teardown; if the worker is stopped externally (for example from Control Center or the system tray), exits (`"app.worker.stopped"`), or `client.close()` disconnects the session, `JetPackControlBar` switches to `'Stopped'` with an active **`Launch`** button that calls `ensureWorkerRunning()` (or reconnects transparently via `connectAndEnsureApp()`) when clicked, and `request()` transparently wakes the worker via `ensureWorkerRunning()` on your next action.
 
 ## 3. Subscribe to Streaming Events (`onStream`) & Clean Up (`close` / `destroy`)
 
@@ -139,7 +171,8 @@ client.close();
 * **Confirmation Guard**: Clicking **Stop** opens an in-Shadow-DOM confirmation dialog whenever `warnOnUnsavedWork` evaluates to `true` (boolean or predicate callback) or `onBeforeStop` is provided (and `warnOnUnsavedWork` is not `false`).
 * **Programmatic Stop**: Call `await client.stopApp()` to send `app.terminate` (`terminate_app(appId)`) without tearing down the bar, keeping it visible with status `'Stopped'`.
 * **Standalone MPA/SPA Routes, Dynamic `ui/` Bundles & Window Downloads**: App frontends served by `jetpack-daemon` live under `/apps/<app-id>/` (`http://127.0.0.1:9470/apps/<app-id>/`). When an installed package ships its own `ui/` folder (`<root>/apps/<app-id>/<active_version>/ui/`), `jetpack-daemon` serves that decoupled bundle directly (with canonical boundary checks, MPA `<subpath>/index.html`, and extensionless SPA fallback) before falling back to embedded Control Center assets. By default (`open_in_app_window = true`), Control Center uses `client.open_url(...)` (`"ui.open_url"`) so `jetpack-daemon` opens each app (`/apps/<app-id>/`) and Control Center in its own OS-native `wry` WebView desktop window (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) sharing persistent storage in `<root>/webview-data` and supporting both standard HTTP file downloads (into the user's `Downloads` directory) and `blob:` / `data:` `<a download>` exports via a native `rfd` save-file dialog (with transparent default-browser fallback when running headless, or browser tabs when `"Open Dashboard & Apps in Standalone Windows"` is turned off in **My Hardware & Security**), while `jetpack-daemon` multiplexes HTTP static serving, cross-session worker attachment, and reference-counted cleanup on `127.0.0.1:9470`.
-* **External `https://` Domains & `CatalogAppEntry.launch_url`**: Third-party web frontends hosted on developer domains (e.g., Vercel, Cloudflare Pages, or a custom `https://` site) connect seamlessly to `http://127.0.0.1:9470/health` and `ws://127.0.0.1:9470` thanks to W3C Private Network Access (`Access-Control-Allow-Private-Network: true`) and canonical `Origin` normalization in `paired_clients.db`. When an `Ed25519`-signed `SignedAppCatalog` entry specifies `launch_url` (an `https://` URL—or loopback `http://` for local development—whose normalized origin is listed in `allowed_origins`), Control Center, the system tray **Launch / Open** menu, and `ui.open_url` open that external URL directly in a dedicated OS-native `wry` window (`WKWebView` with `NSAllowsLocalNetworking` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) or default browser tab instead of `/apps/<app-id>/`. Both navigation and `window.open` handlers inside `wry` intercept `jetpack://pair` deep links cleanly without error pages.
+* **External `https://` Domains & `CatalogAppEntry.launch_url`**: Third-party web frontends hosted on developer domains (e.g., Vercel, Cloudflare Pages, or a custom `https://` site) connect seamlessly to `http://127.0.0.1:9470/health` and `ws://127.0.0.1:9470` thanks to W3C Private Network Access (`Access-Control-Allow-Private-Network: true`) and canonical `Origin` normalization in `paired_clients.db`. When an `Ed25519`-signed `SignedAppCatalog` entry specifies `launch_url` (an `https://` URL—or loopback `http://` for local development—whose normalized origin is listed in `allowed_origins`), Control Center, the system tray **Launch / Open** menu, and `ui.open_url` open that external URL directly (preserving existing query/fragment parameters and appending `?lang=<code>`) in a dedicated OS-native `wry` window (`WKWebView` with `NSAllowsLocalNetworking` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) or default browser tab instead of `/apps/<app-id>/`. Both navigation and `window.open` handlers inside `wry` intercept `jetpack://pair` deep links cleanly without error pages.
+* **Blocking Install-Gate Overlay for First-Time Visitors**: When `jetpack-daemon` is unreachable (`DAEMON_NOT_RUNNING`), `JetPackControlBar` renders a Shadow-DOM backdrop scrim (`#jetpack-install-banner-host`, `z-index: 2147483645`) that blurs and blocks interaction with the underlying web app while framing strictly **below** `JetPackControlBar` (`2147483647`) and **above** the Developer Mode `JetPackLogTerminal` (`2147483646`). It never flashes during `'Connecting'`, `'Running'`, or `'Stopped'`. The poster resolves safely from `installBanner.posterUrl` -> `posterUrl` -> `og:image`/`twitter:image` meta tags -> built-in app card fallback, paired with a curved dashed SVG arrow pointing dynamically to **"Download JetPack"**. Pass `installBanner: false` to opt out, or `installBanner: { posterUrl, message }` to customize.
 
 ## 5. Developer Mode Live Log Terminal (`JetPackLogTerminal`)
 
@@ -150,7 +183,11 @@ When Developer Mode is enabled on the local daemon (`developer_mode === true`), 
 * **Expanded Controls**: Clicking the bar expands live logs with auto-scroll, severity coloring (`INFO`, `WARN`, `ERROR`, `DEBUG`, `TRACE`), source filters (`All`, `Daemon`, `Worker`), `"Clear"`, and `"Copy Logs"` (`"Copied!"` feedback).
 * **Opt-out or Custom Config**: Pass `logTerminal: false` to disable auto-mounting or `logTerminal: { title: 'My Worker Logs', maxEntries: 500 }` to customize options, or stream manually via `client.subscribeLogs(entry => ...)` / `client.unsubscribeLogs()`.
 
+## 6. Localization (`createI18n`, `?lang=`, and `onLanguageChanged`)
+
+`connectAndEnsureApp()` automatically resolves the active language (`controlBar.language` → URL `?lang=` → `DaemonSettings.language` → `'en'`) and localizes `JetPackControlBar` and `JetPackLogTerminal` into `'en'` or `'uk'` (falling back to `'en'` for unsupported tags). Your app can read `client.getLanguage()`, subscribe with `client.onLanguageChanged(...)`, and localize its own strings with zero-dependency `createI18n` and `resolveLanguage`. See the full [Translations & i18n Guide](/guide/translations).
+
 ## Next Steps
 
-* Inspect all TypeScript interfaces, `JetPackControlBar`, `JetPackLogTerminal`, and low-level `jetpack-wasm` bindings in the [Frontend API Reference](/sdk/frontend/api-reference).
+* Inspect all TypeScript interfaces, `createI18n`, `JetPackControlBar`, `JetPackLogTerminal`, and low-level `jetpack-wasm` bindings in the [Frontend API Reference](/sdk/frontend/api-reference).
 * Review the exact wire layout in the [Binary Framing Protocol](/sdk/frontend/binary-framing).

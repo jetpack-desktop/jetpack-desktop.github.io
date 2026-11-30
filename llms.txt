@@ -11,6 +11,7 @@ A lightweight Rust tray orchestrator (~5–10 MB) bridging WebAssembly frontends
 - [Introduction & Philosophy](https://jetpack-desktop.github.io/guide/introduction.md): Why JetPack replaces heavy Docker/VMs with native GPU compute inside unprivileged OS kernel sandboxes.
 - [Architecture & User Space](https://jetpack-desktop.github.io/guide/architecture.md): Three-tier userspace architecture spanning browser WASM clients, the 127.0.0.1 Rust gatekeeper daemon, and kernel-sandboxed native/Python workers.
 - [Getting Started](https://jetpack-desktop.github.io/guide/getting-started.md): Build jetpack-daemon and the jetpack CLI, probe host GPUs, start the tray daemon, and open Control Center on 127.0.0.1:9470.
+- [Translations & Internationalization (i18n)](https://jetpack-desktop.github.io/guide/translations.md): Localize JetPack desktop apps and Control Center with English-first fallbacks, createI18n, JETPACK_LANG in Python workers, jetpack i18n CLI commands, and the add-translations Agent Skill.
 - [AI Agents & MCP Integration](https://jetpack-desktop.github.io/guide/ai-agents.md): Connect AI coding agents via llms-full.txt, the local jetpack mcp stdio server, AGENTS.md scaffolding, built-in Agent Skills, and jetpack codegen.
 
 ### Security Audit
@@ -34,8 +35,8 @@ A lightweight Rust tray orchestrator (~5–10 MB) bridging WebAssembly frontends
 
 ### Publishing & CLI
 
-- [Manifest Reference (`app.toml`)](https://jetpack-desktop.github.io/publishing/manifest-reference.md): Strict app.toml manifest schema reference covering package, hardware, runtimes, python_env, services, volumes, permissions, and execution.
-- [CLI Tools Reference](https://jetpack-desktop.github.io/publishing/cli-tools.md): Reference for the console jetpack developer CLI (init, mcp, codegen, validate, install-local, package) and jetpack-daemon runtime/signing flags.
+- [Manifest Reference (`app.toml`)](https://jetpack-desktop.github.io/publishing/manifest-reference.md): Strict app.toml manifest schema reference covering package, hardware, runtimes, python_env, models, services, volumes, permissions, and execution.
+- [CLI Tools Reference](https://jetpack-desktop.github.io/publishing/cli-tools.md): Reference for the console jetpack developer CLI (init, env, i18n, mcp, codegen, validate, install-local, package) and jetpack-daemon runtime/signing flags.
 - [SDK Publishing (NPM & PyPI)](https://jetpack-desktop.github.io/publishing/sdk-publishing.md): Build, verify in isolated consumers, synchronize versions, and publish @jetpack-desktop/client (NPM) and jetpack-sdk (PyPI).
 - [Store Submission & Catalog Signing](https://jetpack-desktop.github.io/publishing/store-submission.md): Package validated workers into multi-arch OCI Image Layout bundles, push to registries, and sign catalog.signed.json with Ed25519.
 - [GitHub Actions Publishing to GHCR](https://jetpack-desktop.github.io/publishing/ghcr-workflow.md): Automated GitHub Actions workflow template for validating, packaging, pushing JetPack apps to ghcr.io via ORAS, and verifying manifest_sha256.
