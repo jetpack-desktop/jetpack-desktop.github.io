@@ -330,6 +330,17 @@ await initWasm();
 ### Pre-Install Size Estimation Types
 
 ```typescript
+export interface CatalogAppVersionEntry {
+  version: string;
+  oci_reference: string;
+  manifest_sha256: string;
+  published_at?: string | null;
+  release_notes?: string | null;
+  install_size_bytes?: number | null;
+  platform_install_sizes?: Record<string, number>;
+  install_size_approximate?: boolean | null;
+}
+
 export interface CatalogAppModelEntry {
   id: string;
   name: string;
@@ -361,7 +372,7 @@ export interface CatalogEstimateSizesResponse {
 | `JetPackWasmClient.connect(wsUrl, identity, origin?)` | `Promise<JetPackWasmClient>` | Opens binary WebSocket (`arraybuffer`) and executes `ClientHello` / `ServerHello` handshake. |
 | `is_connected()` | `boolean` | Returns `true` when in `Established` encrypted session state. |
 | `get_hardware_profile()` | `Promise<HardwareProfile>` | Sends `hardware.get_profile` and resolves with CPU, RAM/unified memory, and GPU device details. |
-| `get_catalog()` | `Promise<CatalogAppEntry[]>` | Fetches verified entries from the active `SignedAppCatalog` (refreshed via `catalog_url` with cached/embedded fallback), including `coming_soon?: boolean`, `launch_url?: string \| null`, `poster_url?: string \| null`, optional `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, and `models`. |
+| `get_catalog()` | `Promise<CatalogAppEntry[]>` | Fetches verified entries from the active `SignedAppCatalog` (refreshed via `catalog_url` with offline `<root>/config/catalog.cached.json` fallback, returning an empty list when uncached offline), including `versions?: CatalogAppVersionEntry[]`, `coming_soon?: boolean`, `launch_url?: string \| null`, `poster_url?: string \| null`, optional `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, and `models`. |
 | `estimate_catalog_sizes(appIds?)` | `Promise<CatalogEstimateSizesResponse>` | Sends `catalog.estimate_sizes` (optionally scoped to `string[]` `appIds`) and returns host-aware pre-install remaining download bytes (`install_download_bytes`, deducting cached CAS blobs, shared runtimes, `uv`, and Python artifacts in `cached_reused_bytes`) separated from lazy runtime AI model totals (`models_total_bytes`, `models[]`). |
 | `list_apps()` | `Promise<AppInfo[]>` | Lists installed apps with `status`, `is_verified`, `has_ui`, and sanitized `volumes` (`folder_name`, `is_configured`—never host paths). |
 | `pull_app(imageRef, onProgress?, appId?)` | `Promise<AppPullOkResponse>` | Pulls a catalog-verified OCI app and streams `app.pull.progress` events (`percent` may be `number \| null`). |

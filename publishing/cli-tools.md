@@ -157,7 +157,7 @@ jetpack-daemon --install-local-app ./workers/my-ocr-worker --env dev
 
 * Automatically uses DevEnv (`app.dev.toml`, falling back to `derive_dev_app_id`) when `app.dev.toml` exists or `--env dev` is passed, preventing `APP_SPOOFING_DETECTED` collisions against already-published `SignedAppCatalog` apps.
 * Still strictly blocks official `SignedAppCatalog` IDs (`APP_SPOOFING_DETECTED`) whenever the effective ID matches the signed catalog.
-* Displays the app with an `UNVERIFIED / LOCAL DEV` badge in Control Center, automatically discovers `<root>/apps/<app-id>/<version>/ui/index.html` for `/apps/<app-id>/`, and restricts WebSocket origins to `127.0.0.1` / `localhost`.
+* Displays the app with an `Unverified` badge in Control Center (`[UNVERIFIED / LOCAL DEV]` in the system tray menu), automatically discovers `<root>/apps/<app-id>/<version>/ui/index.html` for `/apps/<app-id>/`, and restricts WebSocket origins to `127.0.0.1` / `localhost`.
 
 ### `--package-app <source_dir> --out <bundle_dir> [--oci-ref <ref>] [--env <prod|dev>]`
 
@@ -186,12 +186,25 @@ jetpack-daemon --generate-catalog-keypair --out-priv ~/.secrets/jetpack-root-sig
 * Writes the 32-byte seed (64 lowercase hex characters) atomically (`create_new(true)`) with mode `0600` on Unix.
 * Prints only the public key hex and the Rust `CATALOG_VERIFY_PUBKEY` literal to stdout.
 
-### `--sign-catalog <catalog_json_path> [--key <priv_key_path>]`
+### `--validate-catalog <catalog_json_path>`
 
-Canonicalizes `SignedAppCatalog`, signs it with `Ed25519` (reading `--key` or `JETPACK_SIGNING_KEY`), writes `ed25519_signature` atomically, and immediately re-verifies the file from disk:
+Validates a public draft (`catalog.json`, omitting `ed25519_signature`) or signed (`catalog.signed.json`) catalog **without** requiring any signing key (`JETPACK_SIGNING_KEY` or `--key`). Designed for external Pull Request CI in `jetpack-desktop/releases`:
 
 ```bash
-jetpack-daemon --sign-catalog crates/jetpack-daemon/assets/catalog.signed.json --key ~/.secrets/jetpack-root-signing.key
+jetpack-daemon --validate-catalog ./catalog.json
+# Or via repository developer orchestrator:
+cargo utils validate-catalog --catalog ./catalog.json
+```
+
+* Rejects duplicate `app_id`s, empty required fields, duplicate `version` or `manifest_sha256` entries inside `versions`, malformed `sha256:<64-hex>` digests, invalid semver version strings, unsafe `launch_url` / `poster_url` / `models[*].source` URLs, and suspected secret material.
+* Exits `0` on valid catalogs and prints summary counts (`Version`, `Apps count`, `History entries`, `Signed`).
+
+### `--sign-catalog <catalog_json_path> [--key <priv_key_path>] [--bump-version]`
+
+Validates, optionally bumps `version` and `generated_at` (`--bump-version`), canonicalizes `SignedAppCatalog` (recursive sorted-key UTF-8 JSON excluding `ed25519_signature`), signs with `Ed25519` (reading `--key` or `JETPACK_SIGNING_KEY`), writes `ed25519_signature` atomically, and immediately re-verifies the file from disk:
+
+```bash
+jetpack-daemon --sign-catalog ./catalog.signed.json --key ~/.secrets/jetpack-root-signing.key --bump-version
 ```
 
 ## Runtime, Inspection & Diagnostic Flags

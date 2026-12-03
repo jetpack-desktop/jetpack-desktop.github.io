@@ -247,7 +247,7 @@ From the Control Center you can:
 
 * Inspect live CPU, RAM, and GPU telemetry (`hardware.get_profile`).
 * Browse and install verified applications from the `Ed25519`-signed **App Store** (`SignedAppCatalog`). Official release installers pre-bundle only the slimmed `examples/ffmpeg-media-converter` starter worker (`io.jetpack.media-converter`) to minimize installer size, while other services are downloaded on demand from the catalog.
-* Launch standalone web apps in a dedicated browser tab (e.g. `http://127.0.0.1:9470/apps/io.jetpack.media-converter/` with the integrated `JetPackControlBar`) or manage/terminate installed apps, reset cached volume folder authorizations, and monitor local developer apps (`UNVERIFIED / LOCAL DEV`) in **My Apps & Activity**.
+* Launch standalone web apps in a dedicated browser tab (e.g. `http://127.0.0.1:9470/apps/io.jetpack.media-converter/` with the integrated `JetPackControlBar`) or manage/terminate installed apps, apply 1-click verified updates (`Update vX.Y.Z`), reset cached volume folder authorizations, and monitor local developer apps (`Unverified`) in **My Apps & Activity**.
 * Review and revoke paired browser origins (`paired_clients.db`).
 * Export a secret-redacted `.zip` diagnostic bundle (`diagnostics.json` + bounded `daemon.log` tail) from **My Hardware & Security -> Diagnostics & Support Logs**, the system tray (**"Export Diagnostics..."**), or CLI (`jetpack-daemon --export-diagnostics`). Optional HTTP JSON reporting is disabled by default (`[diagnostics].report_url = None` in `daemon.toml`) and enforces `https://` (or loopback `http://` for local testing) with bounded `request_timeout_secs` (`1..=60`).
 * Check for and apply verified `jetpack-daemon` releases from **My Hardware & Security -> JetPack Updates** or the system tray (**"Check for Updates..."** / **"Update Available: vX.Y.Z"**), configured via `[updates]` in `daemon.toml` (`release_api_url`, `auto_check = true`, `check_interval_hours = 12`).
@@ -652,7 +652,7 @@ JetPack exposes local native hardware and OS-level compute to web applications r
 | **1. Browser <-> Daemon Transport** | Cross-site WebSocket hijacking, DNS rebinding, rogue local tabs, plaintext inspection | Strict `127.0.0.1` bind, HTTP Upgrade `Origin` allowlist + W3C PNA, Out-of-Band `jetpack://pair` + native OS dialog, `X25519` + `Ed25519` handshake, `ChaCha20-Poly1305` encrypted framing, `1003` close on JSON/text frames |
 | **2. At-Rest Credential & Consent Store** | Local unprivileged malware or SQLite tools reading paired keys or authorized folder paths | 256-bit `ChaCha20-Poly1305` (AEAD) encrypted SQLite container (`paired_clients.db`) with master key stored exclusively in OS Vault (`DPAPI` / `Keychain` / `Secret Service`), Unix `0700` / `0600` directory and file permissions |
 | **3. Daemon <-> Native Worker Sandbox** | Malicious or compromised AI/media worker reading user documents (`~/Documents`, `~/.ssh`), spawning hidden background processes, or exfiltrating data over the internet | Default-deny OS kernel sandboxes (`Windows AppContainer + Job Objects`, `macOS Seatbelt`, `Linux bwrap + Landlock LSM`), user-selected `[volumes]` via native OS `rfd` picker, and an in-daemon Userspace Network Proxy filtered by `permissions.network_allowlist` |
-| **4. App Store & Supply Chain** | Tampered catalog entries, App ID spoofing (`io.jetpack.*`), registry redirection, Tar-Slip extraction, linker injection (`LD_PRELOAD`) | Compiled-in `CATALOG_VERIFY_PUBKEY` (`Ed25519`), `manifest_sha256` pinning, per-app `allowed_origins` enforcement, SHA-256 CAS verification, Tar-Slip rejection, and `#[serde(deny_unknown_fields)]` manifest validation |
+| **4. App Store & Supply Chain** | Tampered catalog entries, App ID spoofing (`io.jetpack.*`), registry redirection, Tar-Slip extraction, linker injection (`LD_PRELOAD`) | Key-only compiled-in `CATALOG_VERIFY_PUBKEY` (`Ed25519`) verifying decoupled `jetpack-desktop/releases/main/catalog.signed.json` + `<root>/config/catalog.cached.json`, multi-version `versions` `manifest_sha256` history pinning, per-app `allowed_origins` enforcement, SHA-256 CAS verification, Tar-Slip rejection, and `#[serde(deny_unknown_fields)]` manifest validation |
 
 ## Architectural Security Guarantees
 
@@ -845,42 +845,45 @@ description: >-
 
 JetPack enforces a hard security boundary between **Verified App Store Catalog** applications and **Local Unverified Developer** applications (`crates/jetpack-daemon/src/catalog.rs`).
 
-## 1. Embedded Platform Root Key (`CATALOG_VERIFY_PUBKEY`)
+## 1. Embedded Platform Root Key (`CATALOG_VERIFY_PUBKEY`) — Key-Only Binary
 
-`jetpack-daemon` compiles in the platform's 32-byte `Ed25519` verifying public key (`CATALOG_VERIFY_PUBKEY`) alongside the embedded base `SignedAppCatalog` (`crates/jetpack-daemon/assets/catalog.signed.json`).
+`jetpack-daemon` compiles in **only** the platform's immutable 32-byte `Ed25519` verifying public key (`CATALOG_VERIFY_PUBKEY`). No signed catalog payload is embedded or hardcoded inside the daemon binary.
 
 * Outside `#[cfg(test)]`, `CATALOG_VERIFY_PUBKEY` is strictly immutable and cannot be overridden by `daemon.toml`, environment variables, or WebSocket control-plane opcodes.
-* Before trusting any catalog entry (remote, cached, or embedded), `SignedAppCatalog::from_signed_json_and_verify` computes the canonical payload bytes (`SignedAppCatalog::canonical_payload_bytes()`, covering `version`, ordered `apps` entries, and `coming_soon`, plus optional size/model metadata) and verifies `ed25519_signature` using `ed25519-dalek`.
-* Any tampering with `oci_reference`, `manifest_sha256`, `allowed_origins`, `launch_url`, `poster_url`, `coming_soon`, `version`, `min_vram_mb`, `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, or `models` (`CatalogModelEntry`)—or a signature produced by an untrusted keypair—fails immediately with `JetPackError::CatalogSignatureInvalid`. Optional `poster_url` values must use `'self'`-relative paths (`/posters/...` without `..` or `//`) or `https://` URLs without userinfo, and `models[*].source` (when present) must be an `https://` URL (or loopback `http://`).
+* Before trusting any catalog entry (remote or cached), `SignedAppCatalog::from_signed_json_and_verify` parses the JSON and computes deterministic canonical payload bytes (`SignedAppCatalog::canonical_payload_bytes()`): recursive sorted-key UTF-8 JSON over the parsed payload excluding `ed25519_signature`, prefixed by `SIGNED_CATALOG_DOMAIN_PREFIX`, then verifies `ed25519_signature` using `ed25519-dalek`.
+* Because canonical signing operates recursively over all fields (including unknown optional metadata keys added in future catalog releases), **older JetPack binaries can verify and accept newly published catalog releases** from `jetpack-desktop/releases` without requiring a JetPack binary rebuild.
+* Any tampering with `oci_reference`, `manifest_sha256`, `versions` (`CatalogAppVersionEntry`), `allowed_origins`, `launch_url`, `poster_url`, `coming_soon`, `version`, `min_vram_mb`, `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, or `models` (`CatalogModelEntry`)—or a signature produced by an untrusted keypair—fails immediately with `JetPackError::CatalogSignatureInvalid`.
+* Every `CatalogAppEntry.versions` entry must have a valid non-empty semantic `version`, `oci_reference`, and 64-hex `sha256:` `manifest_sha256`, with zero duplicate versions or digests within the same `app_id`. Optional `poster_url` values must use `'self'`-relative paths (`/posters/...` without `..` or `//`) or `https://` URLs without userinfo, and `models[*].source` (when present) must be an `https://` URL (or loopback `http://`).
 * When an authenticated client sends `"catalog.estimate_sizes"` (`OPCODE_CATALOG_ESTIMATE_SIZES`), `jetpack-daemon` resolves the host `TargetPlatform` (`windows/amd64`, `darwin/arm64`, `linux/amd64`), checks cached CAS blobs, shared runtimes, `uv`, and Python artifacts, falls back cleanly to signed `platform_install_sizes` / `install_size_bytes` baselines if offline, and reports remaining initial install download size separately from lazy runtime AI model footprints (`models_total_bytes`).
 
-## 2. Remote Catalog Refresh, Verified Caching & Offline Fallback
+## 2. Startup Sync, Remote Catalog Refresh & Offline Cache Fallback
 
-`DaemonConfig` (`<root>/config/daemon.toml`) configures an optional top-level `catalog_url` defaulting to `https://raw.githubusercontent.com/jetpack-desktop/jetpack/main/crates/jetpack-daemon/assets/catalog.signed.json` (setting `catalog_url = ""` disables remote fetches cleanly for air-gapped setups). Non-empty URLs must use `https://` (or loopback `http://127.0.0.1` / `localhost` / `::1` for local testing).
+`DaemonConfig` (`<root>/config/daemon.toml`) configures an optional top-level `catalog_url` defaulting to `https://raw.githubusercontent.com/jetpack-desktop/releases/main/catalog.signed.json` (setting `catalog_url = ""` disables remote fetches cleanly for air-gapped setups). Non-empty URLs must use `https://` (or loopback `http://127.0.0.1` / `localhost` / `::1` for local testing).
 
-When an authenticated client requests `"catalog.get"`:
+Both during **non-blocking daemon startup** and whenever an authenticated client requests `"catalog.get"`:
 
 1. **Bounded HTTPS Fetch**: The daemon asynchronously fetches `catalog.signed.json` with a strict **3-second** timeout and a 2 MiB response size cap via `reqwest` (`rustls-tls`).
-2. **Signature & Anti-Rollback Check**: The remote payload must verify against `CATALOG_VERIFY_PUBKEY` and have `remote.version >= embedded.version`.
+2. **Signature & Anti-Rollback Check**: The remote payload must verify against `CATALOG_VERIFY_PUBKEY` and—if a valid `<root>/config/catalog.cached.json` already exists—must satisfy `remote.version >= cached.version`.
 3. **Atomic Cache Persistence**: Validated catalogs are atomically written to `<root>/config/catalog.cached.json` (`0600` permissions on Unix).
-4. **Transparent Fallback**: If the network is unreachable, times out, returns an error, or presents a tampered/rolled-back payload, the existing cache is **never** overwritten and the daemon transparently falls back to the last verified `<root>/config/catalog.cached.json` (if valid and `cached.version >= embedded.version`) or the compiled-in `EMBEDDED_SIGNED_CATALOG_JSON`.
+4. **Transparent Fallback**: If the network is unreachable, times out, returns an error, or presents a tampered/rolled-back payload, the existing cache is **never** overwritten and the daemon transparently falls back to the last verified `<root>/config/catalog.cached.json`. On a cold offline startup where no verified cache exists yet, `"catalog.get"` returns a clean empty verified catalog (`version = 0`, `apps = []`) without failing.
 
-## 3. Verified Network Pulls, `coming_soon` & Digest Pinning
+## 3. Verified Network Pulls, `coming_soon` & Multi-Version Digest Pinning
 
 When an authenticated client invokes `"app.pull"`:
 
-1. **Catalog-Only Network Pulls**: The daemon resolves `app_id` or `oci_reference` exclusively against the active verified `SignedAppCatalog`. Any request targeting an unlisted image returns `"app.error"` with code `UNVERIFIED_APP_BLOCKED` without contacting any remote registry.
+1. **Catalog-Only Network Pulls**: The daemon resolves `app_id` or `oci_reference` exclusively against the active verified `SignedAppCatalog` (supporting both the promoted top-level entry and historical `CatalogAppEntry.versions` releases). Any request targeting an unlisted image returns `"app.error"` with code `UNVERIFIED_APP_BLOCKED` without contacting any remote registry.
 2. **`coming_soon` Availability Enforcement**: Announced future catalog entries marked `coming_soon: true` (rendered in the Control Center Store with a non-interactive **Coming Soon** badge) are rejected on `"app.pull"` with `PROVISIONING_FAILED` before contacting any OCI registry.
 3. **No Browser Privilege Escalation**: Even if `"settings.set"` toggles `developer_mode = true`, browser WebSocket sessions are **never** permitted to pull unverified OCI references from the network.
-4. **Immutable Digest & Reference Pinning**: Client-supplied registry URLs, tags, or digest overrides are ignored. The daemon pulls strictly from `CatalogAppEntry.oci_reference` and verifies that the resolved OCI manifest digest matches `CatalogAppEntry.manifest_sha256`.
+4. **Immutable Digest & Reference Pinning**: Client-supplied registry URLs, tags, or digest overrides are ignored. The daemon pulls strictly from the verified `oci_reference` and verifies that the resolved OCI manifest digest matches the pinned verified `manifest_sha256`.
 5. **Inner Manifest App ID Verification**: After unpacking the OCI layer (with Tar-Slip path traversal checks), the daemon verifies that `app.toml`'s `[package].id` matches `CatalogAppEntry.app_id`. Mismatches are rejected with `APP_SPOOFING_DETECTED` or `PROVISIONING_FAILED` before materializing into `<root>/apps/`.
 
-## 4. Anti-Spoofing for Local Developer Apps vs. Curated Offline Seeding
+## 4. Multi-Version Provenance & Anti-Spoofing (`Verified`, `Update vX.Y.Z`, `Unverified`)
 
-Developers can install custom local workers on their own machine using the CLI (`jetpack-daemon --install-local-app <dir>`):
+Every `CatalogAppEntry` carries a `versions` array preserving the SHA-256 `manifest_sha256` digests and `oci_reference` strings of previous verified releases:
 
-* **Official ID Protection**: If a local app's `app.toml` attempts to use an `app_id` reserved in `SignedAppCatalog` (such as `io.jetpack.media-converter`), `--install-local-app` rejects it with `APP_SPOOFING_DETECTED`.
-* **Verified Provenance Tracking**: Apps installed via verified catalog `"app.pull"`—or seeded strictly from the daemon's curated `examples/` allowlist (`--seed-core-apps` / first-run hook guarded by `<root>/config/.core-apps-seeded`)—carry verified provenance (`is_verified = true` in `AppInfo`). Custom local apps always report `is_verified = false` and display a yellow `UNVERIFIED / LOCAL DEV` badge in the Control Center and system tray.
+* **Backwards-Compatible Offline Verification**: `is_app_verified_against_catalog` checks `(prov.oci_reference, prov.manifest_sha256)` in `.jetpack-provenance.json` against both the latest top-level entry **and** every historical entry in `entry.versions`. Publishing `v0.2.1` never invalidates or forces updates upon users already running verified `v0.2.0` or `v0.1.0`—even completely offline via `<root>/config/catalog.cached.json`.
+* **1-Click Dashboard Updates**: When an installed app is verified (`is_verified = true`) and a newer non-`coming_soon` version is present in the active catalog, Control Center **My Apps & Activity** replaces the static `Verified` header badge with a clickable **`Update vX.Y.Z`** button (`.btn-app-update-badge`) that cleanly stops a `Running` worker if needed and pulls the update in one click.
+* **Strict `Unverified` Boundary**: Custom workers installed via CLI (`jetpack-daemon --install-local-app <dir>`, blocked from colliding with official `SignedAppCatalog` `app_id`s via `APP_SPOOFING_DETECTED`) or folders with unlisted/tampered digests evaluate to `is_verified = false` and render the **`Unverified`** badge.
 
 ## 5. Per-Application WebSocket `Origin` Authorization
 
@@ -1422,6 +1425,17 @@ await initWasm();
 ### Pre-Install Size Estimation Types
 
 ```typescript
+export interface CatalogAppVersionEntry {
+  version: string;
+  oci_reference: string;
+  manifest_sha256: string;
+  published_at?: string | null;
+  release_notes?: string | null;
+  install_size_bytes?: number | null;
+  platform_install_sizes?: Record<string, number>;
+  install_size_approximate?: boolean | null;
+}
+
 export interface CatalogAppModelEntry {
   id: string;
   name: string;
@@ -1453,7 +1467,7 @@ export interface CatalogEstimateSizesResponse {
 | `JetPackWasmClient.connect(wsUrl, identity, origin?)` | `Promise<JetPackWasmClient>` | Opens binary WebSocket (`arraybuffer`) and executes `ClientHello` / `ServerHello` handshake. |
 | `is_connected()` | `boolean` | Returns `true` when in `Established` encrypted session state. |
 | `get_hardware_profile()` | `Promise<HardwareProfile>` | Sends `hardware.get_profile` and resolves with CPU, RAM/unified memory, and GPU device details. |
-| `get_catalog()` | `Promise<CatalogAppEntry[]>` | Fetches verified entries from the active `SignedAppCatalog` (refreshed via `catalog_url` with cached/embedded fallback), including `coming_soon?: boolean`, `launch_url?: string \| null`, `poster_url?: string \| null`, optional `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, and `models`. |
+| `get_catalog()` | `Promise<CatalogAppEntry[]>` | Fetches verified entries from the active `SignedAppCatalog` (refreshed via `catalog_url` with offline `<root>/config/catalog.cached.json` fallback, returning an empty list when uncached offline), including `versions?: CatalogAppVersionEntry[]`, `coming_soon?: boolean`, `launch_url?: string \| null`, `poster_url?: string \| null`, optional `install_size_bytes`, `platform_install_sizes`, `install_size_approximate`, and `models`. |
 | `estimate_catalog_sizes(appIds?)` | `Promise<CatalogEstimateSizesResponse>` | Sends `catalog.estimate_sizes` (optionally scoped to `string[]` `appIds`) and returns host-aware pre-install remaining download bytes (`install_download_bytes`, deducting cached CAS blobs, shared runtimes, `uv`, and Python artifacts in `cached_reused_bytes`) separated from lazy runtime AI model totals (`models_total_bytes`, `models[]`). |
 | `list_apps()` | `Promise<AppInfo[]>` | Lists installed apps with `status`, `is_verified`, `has_ui`, and sanitized `volumes` (`folder_name`, `is_configured`—never host paths). |
 | `pull_app(imageRef, onProgress?, appId?)` | `Promise<AppPullOkResponse>` | Pulls a catalog-verified OCI app and streams `app.pull.progress` events (`percent` may be `number \| null`). |
@@ -2302,7 +2316,7 @@ jetpack-daemon --install-local-app ./workers/my-ocr-worker --env dev
 
 * Automatically uses DevEnv (`app.dev.toml`, falling back to `derive_dev_app_id`) when `app.dev.toml` exists or `--env dev` is passed, preventing `APP_SPOOFING_DETECTED` collisions against already-published `SignedAppCatalog` apps.
 * Still strictly blocks official `SignedAppCatalog` IDs (`APP_SPOOFING_DETECTED`) whenever the effective ID matches the signed catalog.
-* Displays the app with an `UNVERIFIED / LOCAL DEV` badge in Control Center, automatically discovers `<root>/apps/<app-id>/<version>/ui/index.html` for `/apps/<app-id>/`, and restricts WebSocket origins to `127.0.0.1` / `localhost`.
+* Displays the app with an `Unverified` badge in Control Center (`[UNVERIFIED / LOCAL DEV]` in the system tray menu), automatically discovers `<root>/apps/<app-id>/<version>/ui/index.html` for `/apps/<app-id>/`, and restricts WebSocket origins to `127.0.0.1` / `localhost`.
 
 ### `--package-app <source_dir> --out <bundle_dir> [--oci-ref <ref>] [--env <prod|dev>]`
 
@@ -2331,12 +2345,25 @@ jetpack-daemon --generate-catalog-keypair --out-priv ~/.secrets/jetpack-root-sig
 * Writes the 32-byte seed (64 lowercase hex characters) atomically (`create_new(true)`) with mode `0600` on Unix.
 * Prints only the public key hex and the Rust `CATALOG_VERIFY_PUBKEY` literal to stdout.
 
-### `--sign-catalog <catalog_json_path> [--key <priv_key_path>]`
+### `--validate-catalog <catalog_json_path>`
 
-Canonicalizes `SignedAppCatalog`, signs it with `Ed25519` (reading `--key` or `JETPACK_SIGNING_KEY`), writes `ed25519_signature` atomically, and immediately re-verifies the file from disk:
+Validates a public draft (`catalog.json`, omitting `ed25519_signature`) or signed (`catalog.signed.json`) catalog **without** requiring any signing key (`JETPACK_SIGNING_KEY` or `--key`). Designed for external Pull Request CI in `jetpack-desktop/releases`:
 
 ```bash
-jetpack-daemon --sign-catalog crates/jetpack-daemon/assets/catalog.signed.json --key ~/.secrets/jetpack-root-signing.key
+jetpack-daemon --validate-catalog ./catalog.json
+# Or via repository developer orchestrator:
+cargo utils validate-catalog --catalog ./catalog.json
+```
+
+* Rejects duplicate `app_id`s, empty required fields, duplicate `version` or `manifest_sha256` entries inside `versions`, malformed `sha256:<64-hex>` digests, invalid semver version strings, unsafe `launch_url` / `poster_url` / `models[*].source` URLs, and suspected secret material.
+* Exits `0` on valid catalogs and prints summary counts (`Version`, `Apps count`, `History entries`, `Signed`).
+
+### `--sign-catalog <catalog_json_path> [--key <priv_key_path>] [--bump-version]`
+
+Validates, optionally bumps `version` and `generated_at` (`--bump-version`), canonicalizes `SignedAppCatalog` (recursive sorted-key UTF-8 JSON excluding `ed25519_signature`), signs with `Ed25519` (reading `--key` or `JETPACK_SIGNING_KEY`), writes `ed25519_signature` atomically, and immediately re-verifies the file from disk:
+
+```bash
+jetpack-daemon --sign-catalog ./catalog.signed.json --key ~/.secrets/jetpack-root-signing.key --bump-version
 ```
 
 ## Runtime, Inspection & Diagnostic Flags
@@ -2528,11 +2555,48 @@ jetpack-daemon \
 
 For CI/CD automation, see [GitHub Actions Publishing to GHCR](/publishing/ghcr-workflow) (`examples/publish-app-ghcr.yml`).
 
-Populate `category`, `icon_svg`, and `allowed_origins` (for example `["https://studio.example.com"]`) in the `CatalogAppEntry` JSON object.
+### Step 4: Submit to the Public `jetpack-desktop/releases` Catalog (`catalog.json`)
+
+JetPack fetches its verified catalog from the public **`jetpack-desktop/releases`** repository (`https://raw.githubusercontent.com/jetpack-desktop/releases/main/catalog.signed.json`), keeping only the immutable root `Ed25519` public key (`CATALOG_VERIFY_PUBKEY`) inside `jetpack-daemon`.
+
+When publishing an app or releasing a new version:
+
+1. Fork/branch **`jetpack-desktop/releases`** and edit `catalog.json` (never include private keys, tokens, or internal URLs).
+2. Update the top-level entry (`version`, `oci_reference`, `manifest_sha256`, optional `install_size_bytes`, `platform_install_sizes`) **and keep every previous verified release inside `versions`** so existing users on older versions remain verified (`is_verified = true`, offered a 1-click **`Update vX.Y.Z`** badge rather than `Unverified`):
+
+```json
+{
+  "app_id": "dev.codingbro.ai-photo-studio",
+  "name": "AI Photo Studio",
+  "version": "0.2.1",
+  "oci_reference": "ghcr.io/your-org/ai-photo-studio:0.2.1",
+  "manifest_sha256": "sha256:<new-64-hex>",
+  "versions": [
+    {
+      "version": "0.2.1",
+      "oci_reference": "ghcr.io/your-org/ai-photo-studio:0.2.1",
+      "manifest_sha256": "sha256:<new-64-hex>"
+    },
+    {
+      "version": "0.2.0",
+      "oci_reference": "ghcr.io/your-org/ai-photo-studio:0.2.0",
+      "manifest_sha256": "sha256:<old-64-hex>"
+    }
+  ]
+}
+```
+
+3. Validate locally with zero signing secrets before opening a Pull Request:
+
+```bash
+jetpack-daemon --validate-catalog ./catalog.json
+```
+
+4. Open a Pull Request against `jetpack-desktop/releases` `main`. Automated PR CI validates schema, semver, `sha256:` digests, and URL safety without touching signing keys. After merge, CI automatically signs and publishes `catalog.signed.json`.
 
 ***
 
-## 2. Platform Operator Workflow: Key Hygiene & Catalog Signing
+## 2. Platform Operator Workflow: Key Hygiene, Releases CI & Signing
 
 ### Secret Hygiene & `.gitignore` Protections
 
@@ -2565,30 +2629,50 @@ Security guarantees:
 * **Strict file permissions**: Sets `0600` (`rw-------`) on macOS and Linux. On Windows, store the key under `%USERPROFILE%\.secrets\` with user-only NTFS ACLs (`icacls <path> /inheritance:r /grant:r "%USERNAME%:F"`).
 * **Zero-exposure output**: The private seed is zeroized in memory (`zeroize::Zeroizing`) and never printed to stdout.
 
+### Setting Up & Using `jetpack-desktop/releases` Catalog CI
+
+A ready-to-use GitHub Actions workflow and initial catalog seed live in this repository:
+
+* Workflow template: `docs/publishing/assets/releases-catalog.yml`
+* Initial catalog seed: `docs/publishing/assets/catalog.initial.json`
+
+Setup steps in **`jetpack-desktop/releases`**:
+
+1. **Add Signing Secret**: Open `jetpack-desktop/releases` -> **Settings -> Secrets and variables -> Actions -> New repository secret**, create **`JETPACK_SIGNING_KEY`**, and paste the 64-character hex `Ed25519` seed matching `CATALOG_VERIFY_PUBKEY` in `crates/jetpack-daemon/src/catalog.rs`.
+2. **Seed `catalog.json`**: Copy `docs/publishing/assets/catalog.initial.json` to `catalog.json` at the root of `jetpack-desktop/releases`.
+3. **Install Workflow**: Copy `docs/publishing/assets/releases-catalog.yml` to `.github/workflows/catalog.yml` inside `jetpack-desktop/releases` (make sure **Workflow permissions** in repository **Settings -> Actions -> General** allow **Read and write permissions** so the post-merge `main` job can push `catalog.signed.json`).
+4. **Initial Sign**: Run `Actions -> Sign & Publish Catalog -> Run workflow` (`workflow_dispatch`) once (or merge your initial PR) to generate and commit the first `catalog.signed.json`.
+5. **Ongoing PR Flow**:
+   * **Pull Requests (`pull_request`)**: Runs `validate-pr` with `contents: read` and zero access to secrets. It downloads `JetPack-linux-x64.tar.gz` from `jetpack-desktop/releases` latest release and runs `jetpack-daemon --validate-catalog catalog.json`.
+   * **Post-Merge (`push` to `main`)**: Runs `sign-and-publish` using `secrets.JETPACK_SIGNING_KEY`, computes `version = max(prev_signed_version, draft_version) + 1`, signs into `catalog.signed.json` via `jetpack-daemon --sign-catalog catalog.signed.json --bump-version`, verifies a 128-hex signature + `--validate-catalog`, and commits `catalog.signed.json` to `jetpack-desktop/releases` (`[skip ci]`) without touching `jetpack-desktop/jetpack`.
+
 ### Rotating `CATALOG_VERIFY_PUBKEY`
 
-1. Store the production seed in an offline hardware vault (YubiKey, 1Password, HashiCorp Vault, or AWS KMS/Secrets Manager).
+1. Store the production seed in an offline hardware vault (YubiKey, 1Password, HashiCorp Vault, or AWS KMS/Secrets Manager) and update `JETPACK_SIGNING_KEY` in `jetpack-desktop/releases`.
 2. Paste the printed `[u8; 32]` array literal into `CATALOG_VERIFY_PUBKEY` inside `crates/jetpack-daemon/src/catalog.rs`.
-3. Re-sign `crates/jetpack-daemon/assets/catalog.signed.json`.
-4. Run `cargo test -p jetpack-daemon catalog::tests` to confirm `embedded_signed_catalog_verifies_against_platform_pubkey` passes, then rebuild `make release-daemon`.
+3. Rebuild JetPack (`make release-daemon`) and re-sign `catalog.signed.json` in `jetpack-desktop/releases` via `workflow_dispatch` (or locally with `--sign-catalog`).
 
-### Signing `catalog.signed.json`
+### Signing `catalog.json` / `catalog.signed.json` Locally
 
-Sign locally using `--key` or in CI/CD via `JETPACK_SIGNING_KEY`:
+Sign locally using `--key` or `JETPACK_SIGNING_KEY`:
 
 ```bash
-# Option A: Sign using a local private seed file (64-char hex or raw 32-byte binary)
-jetpack-daemon \
-  --sign-catalog crates/jetpack-daemon/assets/catalog.signed.json \
-  --key ~/.secrets/jetpack-root-signing.key
+# Validate a draft catalog without secrets
+jetpack-daemon --validate-catalog ./catalog.json
 
-# Option B: Sign in CI/CD using an encrypted masked secret environment variable
+# Option A: Sign using a local private seed file (64-char hex or raw 32-byte binary) and bump version
+jetpack-daemon \
+  --sign-catalog ./catalog.signed.json \
+  --key ~/.secrets/jetpack-root-signing.key \
+  --bump-version
+
+# Option B: Sign using a masked secret environment variable
 export JETPACK_SIGNING_KEY="$(cat ~/.secrets/jetpack-root-signing.key)"
-jetpack-daemon --sign-catalog crates/jetpack-daemon/assets/catalog.signed.json
+jetpack-daemon --sign-catalog ./catalog.signed.json --bump-version
 unset JETPACK_SIGNING_KEY
 ```
 
-`--sign-catalog` parses the catalog against `SignedAppCatalog` (`#[serde(deny_unknown_fields)]`), computes the canonical `Ed25519` signature over `SignedAppCatalog::canonical_payload_bytes()`, writes `ed25519_signature` atomically, and re-verifies the file from disk before exiting `0`.
+`--sign-catalog` validates all schema, version-history, digest, and URL invariants, optionally bumps `version` and `generated_at` (`--bump-version`), computes the canonical `Ed25519` signature over recursive sorted-key canonical JSON (`SignedAppCatalog::canonical_payload_bytes()`), writes `ed25519_signature` atomically, and immediately re-verifies the file from disk before exiting `0`.
 
 ---
 
@@ -2638,7 +2722,7 @@ A ready-to-copy workflow file is included in the repository at `examples/publish
    ```bash
    oras manifest fetch --descriptor ghcr.io/your-org/my-worker:0.1.0
    ```
-   Confirm the returned `digest` equals `manifest_sha256` from `jetpack package` before submitting your `CatalogAppEntry` to [Store Submission & Catalog Signing](/publishing/store-submission).
+   Confirm the returned `digest` equals `manifest_sha256` from `jetpack package` before adding your `CatalogAppEntry` (and retaining older releases in `versions`) via PR to `jetpack-desktop/releases` — see [Store Submission & Catalog Signing](/publishing/store-submission).
 5. **Run the live end-to-end pull smoke test** (once the GHCR package is **Public**):
    ```bash
    jetpack-daemon \

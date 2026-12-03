@@ -44,7 +44,7 @@ A ready-to-copy workflow file is included in the repository at `examples/publish
    ```bash
    oras manifest fetch --descriptor ghcr.io/your-org/my-worker:0.1.0
    ```
-   Confirm the returned `digest` equals `manifest_sha256` from `jetpack package` before submitting your `CatalogAppEntry` to [Store Submission & Catalog Signing](/publishing/store-submission).
+   Confirm the returned `digest` equals `manifest_sha256` from `jetpack package` before adding your `CatalogAppEntry` (and retaining older releases in `versions`) via PR to `jetpack-desktop/releases` — see [Store Submission & Catalog Signing](/publishing/store-submission).
 5. **Run the live end-to-end pull smoke test** (once the GHCR package is **Public**):
    ```bash
    jetpack-daemon \
