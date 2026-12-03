@@ -858,7 +858,7 @@ JetPack enforces a hard security boundary between **Verified App Store Catalog**
 
 ## 2. Startup Sync, Remote Catalog Refresh & Offline Cache Fallback
 
-`DaemonConfig` (`<root>/config/daemon.toml`) configures an optional top-level `catalog_url` defaulting to `https://raw.githubusercontent.com/jetpack-desktop/releases/main/catalog.signed.json` (setting `catalog_url = ""` disables remote fetches cleanly for air-gapped setups). Non-empty URLs must use `https://` (or loopback `http://127.0.0.1` / `localhost` / `::1` for local testing).
+`DaemonConfig` (`<root>/config/daemon.toml`) configures an optional top-level `catalog_url` defaulting to `https://raw.githubusercontent.com/jetpack-desktop/releases/main/catalog.signed.json` (setting `catalog_url = ""` disables remote fetches cleanly for air-gapped setups). Non-empty URLs must use `https://` (or loopback `http://127.0.0.1` / `localhost` / `::1` for local testing). Existing `daemon.toml` files that still contain retired official default `catalog_url` values from older builds are migrated automatically to the current `DEFAULT_CATALOG_URL` on load while leaving custom URLs and `""` untouched.
 
 Both during **non-blocking daemon startup** and whenever an authenticated client requests `"catalog.get"`:
 
