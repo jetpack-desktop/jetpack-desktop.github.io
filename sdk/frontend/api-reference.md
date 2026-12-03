@@ -179,7 +179,7 @@ The single context-aware primary action button in `JetPackControlBar` adapts aut
 
 ### `JetPackLogTerminal` & Log Streaming Types
 
-Source: `web/packages/jetpack-client/src/log-terminal.ts` and `types.ts`. Uses `attachShadow({ mode: 'open' })` for CSS isolation, enforces a **single active terminal per `document`** via `Symbol.for('jetpack.logTerminal.activeByDocument')`, and renders strictly when `developerMode` is `true` (collapsing into a thin bottom bar with an unread `WARN`/`ERROR` counter by default).
+Source: `web/packages/jetpack-client/src/log-terminal.ts` and `types.ts`. Uses `attachShadow({ mode: 'open' })` for CSS isolation, enforces a **single active terminal per `document`** via `Symbol.for('jetpack.logTerminal.activeByDocument')`, and renders strictly when `developerMode` is `true` (collapsing into a thin bottom bar with an unread `WARN`/`ERROR` counter by default). Rendered log rows (`user-select: text`) support partial mouse selection across timestamps, badges, sources, and messages while header and filter/copy buttons remain `user-select: none`; incoming logs append incrementally and pause auto-scroll while a non-collapsed selection is active inside the terminal, alongside `"Copy Logs"` for copying the full buffer.
 
 ```typescript
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'TRACE' | string;
@@ -217,7 +217,7 @@ export interface JetPackLogTerminalOptions {
 | `setLanguage` | `(language?: string \| null) => void` | Switches Shadow-DOM log terminal buttons, source filters, and empty-state labels live (`'en'` fallback). |
 | `setExpanded` / `toggle` / `isExpanded` | `(expanded: boolean) => void` / `() => void` / `() => boolean` | Expands or collapses the drawer body, resetting unread `WARN`/`ERROR` count and auto-scrolling on expand. |
 | `setSourceFilter` / `getSourceFilter` | `(filter: LogSourceFilter) => void` / `() => LogSourceFilter` | Filters displayed rows between `'all'`, `'daemon'`, and `'worker'`. |
-| `appendEntry` / `clear` | `(entry: LogEntry) => void` / `() => void` | Appends a log row (incrementing unread `WARN`/`ERROR` count while collapsed) or clears buffered logs. |
+| `appendEntry` / `clear` | `(entry: LogEntry) => void` / `() => void` | Appends a log row incrementally (evicting only the oldest overflowing row, pausing auto-scroll during active text selection, and incrementing unread `WARN`/`ERROR` count while collapsed) or clears buffered logs. |
 | `getUnreadWarningErrorCount` / `getEntries` / `getVisibleEntries` | `() => number` / `() => LogEntry[]` / `() => LogEntry[]` | Inspects unread alert count, full buffer, or currently filtered log entries. |
 | `formatAllLogsText` / `copyLogs` | `() => string` / `() => Promise<boolean>` | Formats all buffered logs and copies them to clipboard, showing localized `"Copied!"` confirmation. |
 | `updateOptions` | `(partial: Partial<JetPackLogTerminalOptions>) => void` | Updates options live without clearing buffered entries. |
@@ -292,11 +292,11 @@ export type StreamCallback<TOpcode extends string = string, TPayload = unknown> 
 
 ### `JetPackClientError` & Codes
 
-`JetPackClientError` exposes `readonly code: JetPackClientErrorCode` and `readonly downloadUrl?: string` (populated on `DAEMON_NOT_RUNNING`, always equal to `DEFAULT_JETPACK_DOWNLOAD_URL = 'https://github.com/jetpack-desktop/releases/releases/latest'`).
+`JetPackClientError` exposes `readonly code: JetPackClientErrorCode`, optional `readonly downloadUrl?: string` (populated on `DAEMON_NOT_RUNNING`, always equal to `DEFAULT_JETPACK_DOWNLOAD_URL = 'https://github.com/jetpack-desktop/releases/releases/latest'`), and optional `readonly cause?: string` (capturing the underlying `/health` probe or network failure reason).
 
 | Code | Cause |
 | :--- | :--- |
-| `DAEMON_NOT_RUNNING` | `GET /health` timed out, failed to connect, or returned non-OK before pairing/WebSocket handshake. `err.downloadUrl` is always the official JetPack releases link. |
+| `DAEMON_NOT_RUNNING` | `GET /health` timed out, failed to connect, or returned non-OK before pairing/WebSocket handshake. `err.downloadUrl` is always the official JetPack releases link, and `err.cause` preserves the sanitized underlying probe failure detail. |
 | `NOT_CONNECTED` | `request()` or `stopApp()` called before `connectAndEnsureApp()` succeeded. |
 | `CLIENT_CLOSED` | `request()` or `stopApp()` called after `close()`, or `close()` invoked while a request was in flight. |
 | `PAIRING_TIMEOUT` | User did not approve `jetpack://pair` within `pairingTimeoutMs`. |

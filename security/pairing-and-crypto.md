@@ -49,6 +49,7 @@ Every WebSocket connection to `ws://127.0.0.1:9470` must pass two layers before 
    * On `OPTIONS` preflight and `GET` WebSocket Upgrade, `ws_server.rs` normalizes the HTTP `Origin` header and verifies it against `paired_clients.db` (or the daemon's own Control Center origin `http://127.0.0.1:<port>`).
    * Unauthorized or missing origins receive `HTTP/1.1 403 Forbidden`.
    * Authorized origins receive `Access-Control-Allow-Origin: <origin>`, `Access-Control-Allow-Private-Network: true`, and `Vary: Origin`.
+   * When an approved external `https://` app runs inside JetPack's native `wry` WebView window, `window_launcher.rs` bridges `http://127.0.0.1:<port>/health` and `ws://127.0.0.1:<port>` via Rust IPC (`tokio_tungstenite`), pinning the `Origin` header strictly to the window's validated `allowed_webview_origin` and preserving full `X25519` + `Ed25519` + `ChaCha20-Poly1305` enforcement inside `ws_server.rs`.
 2. **Post-Upgrade `ClientHello` / `ServerHello` (`crates/jetpack-proto/src/handshake.rs`)**:
    * Immediately after `101 Switching Protocols`, the client has **5 seconds** (`DEFAULT_HANDSHAKE_TIMEOUT`) to send a binary `ClientHello` envelope:
      ```text

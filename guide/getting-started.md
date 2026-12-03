@@ -67,7 +67,7 @@ RUST_LOG=info ./target/release/jetpack-daemon
 When started:
 
 1. `JetPackPaths::init_dirs()` initializes your isolated user-space directory (`0700` on Unix).
-2. `jetpack-daemon` registers the `jetpack://` custom URI scheme in user space (`HKCU\Software\Classes` on Windows, `~/.local/share/applications/jetpack-daemon.desktop` on Linux, bundle `Info.plist` on macOS).
+2. `jetpack-daemon` registers the `jetpack://` custom URI scheme in user space (`HKCU\Software\Classes` on Windows, `~/.local/share/applications/jetpack-daemon.desktop` on Linux, bundle `Info.plist` plus embedded `__TEXT,__info_plist` Mach-O metadata on macOS so `NSAllowsLocalNetworking` applies even to unbundled `cargo run` / `target/debug/jetpack-daemon` builds).
 3. The system tray icon appears in the OS menu bar / notification area with quick status and shortcuts.
 4. The loopback gatekeeper and embedded Control Center start listening strictly on `127.0.0.1:9470`.
 5. When launched interactively (without `--background` or `--headless`) and `open_dashboard_on_startup` is `true` (default), `jetpack-daemon` automatically opens `http://127.0.0.1:9470`—either in a dedicated native WebView window (`open_in_app_window = true`) or in your default browser. You can toggle this preference anytime under **My Hardware & Security -> Window & Launch Mode ("Open Control Center on startup")**.

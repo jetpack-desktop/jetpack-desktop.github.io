@@ -64,7 +64,7 @@ network_allowlist = [
 
 ### Using the Proxy in Python Workers
 
-`jetpack-daemon` automatically sets `JETPACK_PROXY_ENDPOINT`, `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` inside the sandboxed process environment. `jetpack_sdk.JetPackClient` exposes `client.proxy_endpoint`:
+`jetpack-daemon` automatically injects `JETPACK_PROXY_ENDPOINT`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `JETPACK_PROXY_TCP_TARGET` inside the sandboxed process environment, along with `JETPACK_PROXY_PIPE` (`\\.\pipe\jetpack-proxy-<job_id>` on Windows `AppContainer`) and `JETPACK_PROXY_UDS` (`<workspace>/proxy.sock` on Linux `bwrap --unshare-net`). On Windows and Linux, `PythonProvisioner` embeds a zero-dependency `jetpack_proxy_bridge.py` + `jetpack_proxy_bootstrap.pth` hook directly into `<app_dir>/.venv`'s `site-packages` (automatically installed and self-repaired even on cache hits), so standard libraries (`urllib`, `requests`, `httpx`, `pooch`, `rembg`, `huggingface_hub`) continue using standard `HTTP_PROXY` / `HTTPS_PROXY` URLs while all proxy sockets transparently traverse the sandbox Named Pipe or Unix Domain Socket. `jetpack_sdk.JetPackClient` also exposes `client.proxy_endpoint`:
 
 ```python
 import urllib.request
@@ -85,7 +85,7 @@ with JetPackClient() as client:
 ### Streaming Downloads, Redirect Chains, and Blocked-Host Diagnostics
 
 * **Zero-buffering multi-GB streaming**: `UserspaceProxy` enforces a `30s` upstream connect timeout without capping active transfer duration, streams tunnels with fixed `64 KiB` directional buffers (`tokio::io::copy_bidirectional_with_sizes`), and refreshes worker idle-activity heartbeats during active transfers so multi-gigabyte model downloads (Whisper, Flux, RMBG, TTS) do not trip the idle reaper.
-* **Redirect-chain protection**: Supports HTTP headers up to `64 KiB` (accommodating long presigned S3/LFS CDN redirect URLs and returning `431 Request Header Fields Too Large` on overflow) and enforces `Connection: close` on plain HTTP forwarding so every hop re-validates `network_allowlist`.
+* **Redirect-chain protection**: Supports HTTP headers up to `64 KiB` (accommodating long presigned S3/LFS CDN redirect URLs and returning `431 Request Header Fields Too Large` on overflow) and enforces `Connection: close` on plain HTTP forwarding so every hop re-validates `network_allowlist`. Remember to include redirect CDN hosts (for example `"github.com:443"` alongside `"*.githubusercontent.com:443"` for GitHub release downloads).
 * **Actionable diagnostics**: Requests to any `host:port` not matching `network_allowlist` (or targeting loopback daemon ports) are blocked immediately with `403 Forbidden`, include an `X-Jetpack-Blocked-Target: <host>:<port>` response header, and emit a `WARN` event in `<root>/logs/daemon.log` and the Developer Mode live terminal showing the exact domain/wildcard or `"preset:huggingface"` rule to add in `app.toml`.
 
 ## 3. Persistent AI Model Cache (`permissions.model_cache`)
