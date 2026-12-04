@@ -22,16 +22,29 @@ jetpack validate ./workers/my-ocr-worker --env prod
 jetpack-daemon --validate-manifest ./workers/my-ocr-worker/app.toml --env prod
 ```
 
-### Step 2: Package an OCI Image Layout v1.0.0 Bundle
+### Step 2: Run Version-Driven `jetpack package <version>` (Validate, `publishing.json`, ORAS Push & Verify)
+
+Pass your target SemVer release directly to `jetpack package` along with your Store metadata (`--launch-url`, `--poster-url`, `--category`, `--icon-svg`, `--release-notes`). Ensure `oras` is installed and authenticated (`oras login ghcr.io ...`) beforehand:
 
 ```bash
-jetpack package ./workers/my-ocr-worker \
-  --out ./dist/my-ocr-worker-oci \
-  --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 \
-  --env prod
+jetpack package 0.2.1 ./workers/my-ocr-worker \
+  --oci-ref ghcr.io/your-org/my-ocr-worker \
+  --launch-url https://ocr.your-org.com \
+  --poster-url https://ocr.your-org.com/poster.webp \
+  --category ai-vision \
+  --release-notes "Faster inference and batching" \
+  --force
 ```
 
-*(Equivalent `npm` script inside scaffolded projects: `npm run package`, or daemon invocation: `jetpack-daemon --package-app ./workers/my-ocr-worker --out ./dist/my-ocr-worker-oci --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 --env prod`. `app.dev.toml`, `.env`, and `.env.*` are automatically stripped from the bundle.)*
+`jetpack package` performs the full release sequence automatically:
+
+1. **Version & Bump Verification**: Checks version consistency across `app.toml`, `package.json`, and `pyproject.toml`, resolves any prior catalog entry (`--catalog`, cached `catalog.cached.json`, or `catalog.signed.json`) plus `<project>/.jetpack/versions.json`, and refuses to publish unless the target SemVer version was strictly bumped.
+2. **Version Propagation**: Updates `package.version` in `app.toml` (preserving TOML comments/formatting), `package.json`, `pyproject.toml`, and `--oci-ref` cleanly.
+3. **Pre-Publish Checks & OCI Bundle Build**: Runs `validate`, `env check`, and `locales/*.json` i18n checks, then builds `./dist/oci` (or `--out <dir>`) via `jetpack-daemon --package-app --json` while excluding `app.dev.toml`, `.env*`, `publishing.json`, `.jetpack/`, AI files, build caches, and secrets.
+4. **Writes `<project>/publishing.json`**: Generates a complete, validated `CatalogAppEntry` payload ready to send to JetPack maintainers (including `launch_url`, `poster_url`, `allowed_origins`, `category`, `icon_svg`, `coming_soon`, `platform_install_sizes`, `install_size_bytes`, `models`, and SemVer-sorted `versions[]` history). `publishing.json` is strictly an output snapshot—CLI commands never read it back as input.
+5. **Pushes & Verifies via ORAS**: Executes `oras cp --from-oci-layout` and verifies `oras manifest fetch --descriptor <oci_ref>` returns the exact `manifest_sha256`, persisting the published record to `<project>/.jetpack/versions.json` only once verification succeeds.
+
+*(Need to build offline or push manually in a separate CI step? Pass `--no-push`: `jetpack package 0.2.1 ./workers/my-ocr-worker --out ./dist/my-ocr-worker-oci --oci-ref ghcr.io/your-org/my-ocr-worker:0.2.1 --no-push`. Or use `npm run package` / `jetpack-daemon --package-app ...`.)*
 
 Output bundle structure:
 
@@ -46,37 +59,35 @@ dist/my-ocr-worker-oci/
     └── <index_sha256>       # Multi-arch OciImageIndex blob (when multiple architectures are declared)
 ```
 
-The command prints `manifest_sha256`, the ready-to-run `oras cp --from-oci-layout` push command, `oras manifest fetch --descriptor` verification command, and a `CatalogAppEntry` JSON block to stdout.
+### Step 3: Verify GHCR Public Access (`--oci-remote-smoke-test`)
 
-### Step 3: Push to `ghcr.io` with `oras` & Verify Digest
-
-Ensure your GHCR package visibility is set to **Public** (JetPack Store installs pull anonymously via `ghcr.io/token`), then push using the exact tag printed by `jetpack package`:
+Ensure your GHCR package visibility is set to **Public** (JetPack Store installs pull anonymously via `ghcr.io/token`). If you used `--no-push`, run the `oras cp` and `oras manifest fetch --descriptor` commands printed by `jetpack package`:
 
 ```bash
-oras cp --from-oci-layout ./dist/my-ocr-worker-oci:0.1.0 ghcr.io/your-org/my-ocr-worker:0.1.0
-oras manifest fetch --descriptor ghcr.io/your-org/my-ocr-worker:0.1.0
+oras cp --from-oci-layout ./dist/my-ocr-worker-oci:0.2.1 ghcr.io/your-org/my-ocr-worker:0.2.1
+oras manifest fetch --descriptor ghcr.io/your-org/my-ocr-worker:0.2.1
 ```
 
-> **Important:** Confirm that the remote `digest` printed by `oras manifest fetch --descriptor` matches `manifest_sha256` from `jetpack package`. If your registry or push tool re-serializes the manifest or index, update `manifest_sha256` in `CatalogAppEntry` to match the exact remote digest before signing the catalog.
+> **Important:** Confirm that the remote `digest` printed by `oras manifest fetch --descriptor` matches `manifest_sha256` inside `publishing.json` (checked automatically when pushing without `--no-push`).
 
 Verify end-to-end anonymous pull, SHA-256 verification, and Tar-Slip-safe unpacking from `ghcr.io`:
 
 ```bash
 jetpack-daemon \
-  --oci-remote-smoke-test ghcr.io/your-org/my-ocr-worker:0.1.0 \
+  --oci-remote-smoke-test ghcr.io/your-org/my-ocr-worker:0.2.1 \
   --expected-digest sha256:<64-hex>
 ```
 
 For CI/CD automation, see [GitHub Actions Publishing to GHCR](/publishing/ghcr-workflow) (`examples/publish-app-ghcr.yml`).
 
-### Step 4: Submit to the Public `jetpack-desktop/releases` Catalog (`catalog.json`)
+### Step 4: Submit `publishing.json` to the Public `jetpack-desktop/releases` Catalog (`catalog.json`)
 
 JetPack fetches its verified catalog from the public **`jetpack-desktop/releases`** repository (`https://raw.githubusercontent.com/jetpack-desktop/releases/main/catalog.signed.json`), keeping only the immutable root `Ed25519` public key (`CATALOG_VERIFY_PUBKEY`) inside `jetpack-daemon`.
 
 When publishing an app or releasing a new version:
 
-1. Fork/branch **`jetpack-desktop/releases`** and edit `catalog.json` (never include private keys, tokens, or internal URLs).
-2. Update the top-level entry (`version`, `oci_reference`, `manifest_sha256`, optional `install_size_bytes`, `platform_install_sizes`) **and keep every previous verified release inside `versions`** so existing users on older versions remain verified (`is_verified = true`, offered a 1-click **`Update vX.Y.Z`** badge rather than `Unverified`):
+1. Fork/branch **`jetpack-desktop/releases`** and open `catalog.json` (never include private keys, tokens, or internal URLs).
+2. Copy the validated `CatalogAppEntry` generated in **`publishing.json`** into `catalog.json`—it already contains all required Store fields (`launch_url`, `poster_url`, `allowed_origins`, `category`, `icon_svg`, `platform_install_sizes`, `versions` history preserving older verified releases so existing users keep `is_verified = true` and see a 1-click **`Update vX.Y.Z`** badge rather than `Unverified`):
 
 ```json
 {
@@ -85,6 +96,11 @@ When publishing an app or releasing a new version:
   "version": "0.2.1",
   "oci_reference": "ghcr.io/your-org/ai-photo-studio:0.2.1",
   "manifest_sha256": "sha256:<new-64-hex>",
+  "launch_url": "https://photo.your-org.com",
+  "poster_url": "https://photo.your-org.com/poster.webp",
+  "allowed_origins": ["https://photo.your-org.com"],
+  "category": "ai-vision",
+  "icon_svg": "<svg ...></svg>",
   "versions": [
     {
       "version": "0.2.1",

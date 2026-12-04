@@ -19,39 +19,34 @@ A ready-to-copy workflow file is included in the repository at `examples/publish
 
 ## 2. Workflow Walkthrough
 
-1. **Validate `app.toml`**:
-   ```bash
-   jetpack validate ./app.toml
-   ```
-2. **Package an ORAS-compatible OCI Image Layout v1.0.0 bundle**:
-
-   ```bash
-   jetpack package . --out ./dist/oci --oci-ref ghcr.io/your-org/my-worker:0.1.0
-   ```
-
-   `jetpack package` writes `oci-layout`, `blobs/sha256/*`, and root `index.json` with `"org.opencontainers.image.ref.name": "0.1.0"` pointing to either:
-
-   * the multi-arch `OciImageIndex` blob (`application/vnd.oci.image.index.v1+json`) when `[hardware].architectures` lists multiple platforms, or
-   * the single-arch `OciImageManifest` blob (`application/vnd.oci.image.manifest.v1+json`) when one architecture is declared.
-
-   It also prints the exact `manifest_sha256`, the `oras cp --from-oci-layout` push command, and the `oras manifest fetch --descriptor` verification command.
-3. **Push to `ghcr.io` with `oras`**:
+1. **Log in to `ghcr.io` with `oras`**:
    ```bash
    echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
-   oras cp --from-oci-layout ./dist/oci:0.1.0 ghcr.io/your-org/my-worker:0.1.0
    ```
-4. **Verify the live remote digest**:
+
+2. **Validate, package, push, and verify in one `jetpack package` step**:
+
    ```bash
-   oras manifest fetch --descriptor ghcr.io/your-org/my-worker:0.1.0
+   jetpack package 0.1.0 . \
+     --out ./dist/oci \
+     --oci-ref ghcr.io/your-org/my-worker:0.1.0 \
+     --launch-url https://your-org.com/my-worker \
+     --force
    ```
-   Confirm the returned `digest` equals `manifest_sha256` from `jetpack package` before adding your `CatalogAppEntry` (and retaining older releases in `versions`) via PR to `jetpack-desktop/releases` — see [Store Submission & Catalog Signing](/publishing/store-submission).
-5. **Run the live end-to-end pull smoke test** (once the GHCR package is **Public**):
+
+   `jetpack package` propagates the target version across `app.toml`, `package.json`, and `pyproject.toml`, validates DevEnv/ProdEnv + i18n, builds the ORAS-compatible OCI Image Layout v1.0.0 bundle (`oci-layout`, `blobs/sha256/*`, and `index.json` with `"org.opencontainers.image.ref.name": "0.1.0"`), writes the ready-to-submit `CatalogAppEntry` into `publishing.json`, pushes via `oras cp --from-oci-layout`, and verifies `oras manifest fetch --descriptor` matches `manifest_sha256`.
+
+   *(If you pass `--no-push`, `jetpack package` still creates `./dist/oci` and `./publishing.json` locally so a subsequent CI step can push with `oras cp` and compare `oras manifest fetch --descriptor` against `jq -r '.manifest_sha256' publishing.json`.)*
+
+3. **Run the live end-to-end pull smoke test** (once the GHCR package is **Public**):
    ```bash
    jetpack-daemon \
      --oci-remote-smoke-test ghcr.io/your-org/my-worker:0.1.0 \
-     --expected-digest sha256:<64-hex>
+     --expected-digest "$(jq -r '.manifest_sha256' publishing.json)"
    ```
    This verifies anonymous `ghcr.io/token` Bearer negotiation, multi-arch platform selection, `307` CDN blob streaming, `SHA-256` CAS commit, and Tar-Slip-safe unpacking in an isolated temporary directory.
+
+4. **Submit `publishing.json` to `jetpack-desktop/releases`**: Copy the `CatalogAppEntry` object from `publishing.json` (retaining older entries in `versions[]`) into a PR against `catalog.json` — see [Store Submission & Catalog Signing](/publishing/store-submission).
 
 ## 3. Complete Workflow Template (`examples/publish-app-ghcr.yml`)
 
@@ -82,24 +77,27 @@ jobs:
         run: |
           cargo install --locked --git https://github.com/jetpack-desktop/jetpack.git jetpack-cli jetpack-daemon
 
-      - name: Validate & Package OCI Layout
+      - name: Login to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Validate, Package, Push & Verify OCI Layout
         id: pkg
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           OCI_REF="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]'):${TAG}"
           jetpack validate ./app.toml
-          OUT="$(jetpack package . --out ./dist/oci --oci-ref "${OCI_REF}")"
-          echo "${OUT}"
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          jetpack package "${TAG}" . \
+            --out ./dist/oci \
+            --oci-ref "${OCI_REF}" \
+            --no-push \
+            --force
+          LOCAL_DIGEST="$(jq -r '.manifest_sha256' ./publishing.json)"
+          oras cp --from-oci-layout "./dist/oci:${TAG}" "${OCI_REF}"
+          REMOTE_DIGEST="$(oras manifest fetch --descriptor "${OCI_REF}" | jq -r '.digest')"
+          test "${REMOTE_DIGEST}" = "${LOCAL_DIGEST}"
           echo "oci_ref=${OCI_REF}" >> "${GITHUB_OUTPUT}"
-          echo "digest=$(echo "${OUT}" | awk '/manifest_sha256:/ {print $2; exit}')" >> "${GITHUB_OUTPUT}"
-
-      - name: Push to GHCR & Verify Digest
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
-          oras cp --from-oci-layout "./dist/oci:${{ steps.pkg.outputs.tag }}" "${{ steps.pkg.outputs.oci_ref }}"
-          REMOTE_DIGEST="$(oras manifest fetch --descriptor "${{ steps.pkg.outputs.oci_ref }}" | jq -r '.digest')"
-          test "${REMOTE_DIGEST}" = "${{ steps.pkg.outputs.digest }}"
+          echo "digest=${REMOTE_DIGEST}" >> "${GITHUB_OUTPUT}"
 ```
 
 See also [CLI Tools Reference](/publishing/cli-tools) and [Store Submission & Catalog Signing](/publishing/store-submission).

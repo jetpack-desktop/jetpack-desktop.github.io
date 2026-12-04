@@ -106,9 +106,9 @@ If `jetpack` is on your shell `PATH` (for example via `cargo install --path crat
 | `validate_manifest` | `path: string`, `env?: "prod" \| "dev"` (default `"prod"`) | Validates `app.toml` (or merged `app.dev.toml` when `env = "dev"`) against the strict `#[serde(deny_unknown_fields)]` schema, `permissions` (`gpu_access`, `model_cache`), `volumes`, `runtimes`, `python_env`, `services`, and lazy `[models.<name>]` declarations. |
 | `scaffold_app` | `target_dir: string`, `app_id?: string`, `dev_app_id?: string`, `template?: "python" \| "fullstack"` (default `"fullstack"`) | Generates a two-environment starter JetPack app (`app.toml`, `app.dev.toml`, `.env.*`, cross-platform `package.json` `npm` scripts, `locales/en.json`, `worker.py`, optional `@jetpack-desktop/client` frontend, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/jetpack.mdc`, `.agents/skills/`). |
 
-## 3. Project Scaffolding Rules & Agent Skills (`jetpack init`)
+## 3. Project Scaffolding, Upgrades & Agent Skills (`jetpack init` / `jetpack update`)
 
-Running `jetpack init` (or `jetpack-daemon --init-app`, or the `scaffold_app` MCP tool) generates a ready-to-run two-environment project preloaded with AI guardrails and unified cross-platform `npm` scripts (`npm run validate`, `npm run env:check`, `npm run i18n:check`, `npm run i18n:sync`, `npm run codegen`, `npm run install:local`, `npm run dev`, `npm run build`, `npm run package`, `npm run sdk:install`, `npm run sdk:update`):
+Running `jetpack init` (or `jetpack-daemon --init-app`, or the `scaffold_app` MCP tool) generates a ready-to-run two-environment project preloaded with AI guardrails and unified cross-platform `npm` scripts (`npm run validate`, `npm run env:check`, `npm run i18n:check`, `npm run i18n:sync`, `npm run codegen`, `npm run install:local`, `npm run dev`, `npm run build`, `npm run package`, `npm run sdk:install`, `npm run sdk:update`). When JetPack releases a new SDK version, run `jetpack update .` (`npm run sdk:update`) to upgrade `@jetpack-desktop/client` / `jetpack-sdk`, standardize `package.json` scripts, refresh `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/jetpack.mdc` / `.agents/skills/*`, and regenerate TypeScript opcode contracts without modifying your `worker.py` or `src/*.ts` code:
 
 ```bash
 # Python worker starter + AI rules & skills
@@ -116,15 +116,18 @@ jetpack init ./workers/my-ocr-worker --app-id com.acme.my-ocr-worker --template 
 
 # Fullstack TypeScript (@jetpack-desktop/client) + Python worker starter
 jetpack init ./apps/my-ai-app --app-id com.acme.my-ai-app --dev-app-id com.dev.my-ai-app --template fullstack
+
+# Upgrade an existing project to the latest JetPack SDKs, rules, skills, and codegen
+jetpack update ./apps/my-ai-app
 ```
 
 ### Generated Two-Environment & AI Artifacts
 
 * **`app.toml` & `app.dev.toml`** — ProdEnv manifest (`package.id = "com.acme.my-ai-app"`) and strict DevEnv partial overlay (`package.id = "com.dev.my-ai-app"`) so local `npm run install:local` runs side-by-side without `APP_SPOOFING_DETECTED`.
 * **`.env.development` & `.env.production`** — Pre-configured `VITE_JETPACK_ENV`, `VITE_JETPACK_APP_ID`, and `VITE_JETPACK_DAEMON_PORT` variables.
-* **`package.json`** — Cross-platform unified developer `npm` scripts (`validate`, `validate:prod`, `env:check`, `i18n:check`, `i18n:sync`, `codegen`, `install:local`, `dev`, `build`, `package`, `sdk:install`, `sdk:update`, plus `typecheck` in `fullstack`).
+* **`package.json`** — Cross-platform unified developer `npm` scripts (`validate`, `validate:prod`, `env:check`, `i18n:check`, `i18n:sync`, `codegen`, `install:local`, `dev`, `build`, `package`, `sdk:install`, `sdk:update` → `jetpack update .`, plus `typecheck` in `fullstack`).
 * **`locales/en.json`** *(in `fullstack`)* — Canonical flat English translation catalog pre-wired in `src/main.ts` with `createI18n` and `client.onLanguageChanged(...)` (and included cleanly in OCI packages).
-* **`AGENTS.md`** — Canonical instructions enforcing `JetPackAppClient.connectAndEnsureApp()`, DevEnv/ProdEnv separation, English-first `locales/en.json` i18n patterns (`createI18n`, `client.language`, `jetpack i18n`), `[models.<name>]` + `model_cache` and `client.app_home`, strict MsgPack metadata vs zero-copy `Uint8Array` payload separation, frontend-to-worker opcode parity, and `app.toml` security rules.
+* **`AGENTS.md`** — Canonical instructions enforcing `JetPackAppClient.connectAndEnsureApp()`, DevEnv/ProdEnv separation, `jetpack update .`, `jetpack package <version>` (`publishing.json`), English-first `locales/en.json` i18n patterns (`createI18n`, `client.language`, `jetpack i18n`), `[models.<name>]` + `model_cache` and `client.app_home`, strict MsgPack metadata vs zero-copy `Uint8Array` payload separation, frontend-to-worker opcode parity, and `app.toml` security rules.
 * **`CLAUDE.md`** — Regular-file mirror of `AGENTS.md` (not a symlink, ensuring full compatibility on Windows and OCI layer packaging).
 * **`.cursor/rules/jetpack.mdc`** — Cursor MDC rule file auto-attaching JetPack architecture and localization constraints.
 * **`.agents/skills/`** — Step-by-step reusable Agent Skills:
@@ -133,7 +136,7 @@ jetpack init ./apps/my-ai-app --app-id com.acme.my-ai-app --dev-app-id com.dev.m
   * `.agents/skills/add-translations/SKILL.md` — Adding and validating English-first `locales/*.json` translation catalogs, wiring `@jetpack-desktop/client` `createI18n`, and handling `JETPACK_LANG` via `client.language`.
   * `.agents/skills/debug-pairing/SKILL.md` — Diagnosing `127.0.0.1:9470` WebSocket pairing, `DAEMON_NOT_RUNNING`, `APP_SPOOFING_DETECTED`, `APP_IS_RUNNING`, proxy blocks, and worker launch errors via MCP.
 
-All AI instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.agents/`), generated `jetpack-env.d.ts` declarations, and DevEnv files (`app.dev.toml`, `.env`, `.env.*`) are automatically excluded when packaging OCI bundles via `jetpack package` or `jetpack-daemon --package-app`, while runtime translation catalogs (`locales/`, `ui/locales/`) are preserved.
+All AI instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.agents/`), generated `jetpack-env.d.ts` declarations, Store submission snapshots (`publishing.json`), local version ledgers (`.jetpack/`), and DevEnv files (`app.dev.toml`, `.env`, `.env.*`) are automatically excluded when packaging OCI bundles via `jetpack package <version>` or `jetpack-daemon --package-app`, while runtime translation catalogs (`locales/`, `ui/locales/`) are preserved.
 
 ## 4. End-to-End Agentic Workflow with `jetpack codegen`
 

@@ -11,7 +11,7 @@ Workers often depend on heavy native binaries such as `ffmpeg`, `ffprobe`, `llam
 
 ## 1. Declaring Runtimes in `app.toml`
 
-You can declare either an OCI-backed runtime or per-platform portable HTTPS archives with mandatory `sha256` digests. Example from `examples/ffmpeg-media-converter/app.toml`:
+You can declare either an OCI-backed runtime or per-platform portable HTTPS archives with mandatory `sha256` digests in `app.toml`:
 
 ```toml
 [runtimes.ffmpeg]
@@ -48,6 +48,7 @@ When `jetpack-daemon` launches the sandboxed worker, `<root>/runtimes/<name>-<ve
 Your worker can invoke `ffmpeg` directly via `subprocess`:
 
 ```python
+import os
 import shutil
 import subprocess
 
@@ -55,7 +56,8 @@ ffmpeg_bin = shutil.which("ffmpeg")
 if not ffmpeg_bin:
     raise RuntimeError("ffmpeg runtime was not provisioned into sandbox PATH")
 
-# Example: Apple Silicon VideoToolbox or CPU transcode inside sandbox
+# Example: Apple Silicon VideoToolbox or CPU transcode inside sandbox.
+# Note: on Windows AppContainer avoid subprocess.DEVNULL ('nul' is blocked); use input=b"".
 cmd = [
     ffmpeg_bin,
     "-y",
@@ -63,7 +65,10 @@ cmd = [
     "-c:v", "h264_videotoolbox",
     output_path,
 ]
-subprocess.run(cmd, check=True)
+kwargs = {"check": True, "input": b""}
+if os.name == "nt":
+    kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+subprocess.run(cmd, **kwargs)
 ```
 
-For full reference code, see `examples/ffmpeg-media-converter/transcoder.py` and `inspector.py`.
+For full manifest field schemas, see [App Manifest Reference](/publishing/manifest-reference) and [`examples/manifest.example.toml`](https://github.com/jetpack-desktop/jetpack/blob/main/examples/manifest.example.toml).

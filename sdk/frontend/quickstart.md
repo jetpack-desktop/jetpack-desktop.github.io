@@ -15,11 +15,13 @@ Install `@jetpack-desktop/client` from NPM in any Vite, TypeScript, or modern ES
 
 ```bash
 npm install @jetpack-desktop/client
+# Or upgrade an existing JetPack project (frontend SDK, Python SDK, scripts, AI rules, and codegen):
+jetpack update .
 ```
 
 `@jetpack-desktop/client` **bundles the compiled `jetpack-wasm` WebAssembly binary and JS glue directly inside the package** (`@jetpack-desktop/client/wasm`). External applications work out-of-the-box with zero manual WASM copying or path overrides—both `vite dev` (dependency pre-bundling) and `vite build` resolve the bundled `.wasm` module automatically.
 
-If you host the `.wasm` binary on a custom CDN path or supply pre-loaded bindings, you can still pass `wasmModule`, `wasmModulePath`, or `wasmBinaryOrUrl` to `connectAndEnsureApp()`. To access low-level bindings directly, import from the `@jetpack-desktop/client/wasm` subpath export.
+If you host the `.wasm` binary on a custom CDN path or supply pre-loaded bindings, you can still pass `wasmModule`, `wasmModulePath`, or `wasmBinaryOrUrl` to `connectAndEnsureApp()`. To access low-level bindings directly, import from the `@jetpack-desktop/client/wasm` subpath export. The Control Center displays a single unified JetPack release badge (`JetPack vX.Y.Z`) matching the daemon and bundled WASM SDK version.
 
 ## 1. Connect, Pair, Pull, and Launch in One Call
 
@@ -30,17 +32,17 @@ const client = new JetPackAppClient();
 
 try {
   await client.connectAndEnsureApp({
-    appId: 'io.jetpack.media-converter',
+    appId: 'com.acme.my-app',
     daemonPort: 9470,
-    posterUrl: 'https://example.com/media-converter-poster.webp',
+    posterUrl: 'https://example.com/my-app-poster.webp',
     onDaemonReconnect: (reconnectedClient) => {
       console.log('JetPack daemon started and connected:', reconnectedClient.getAppId());
     },
     controlBar: {
-      appName: 'FFmpeg Media Converter',
+      appName: 'My Local App',
       warnOnUnsavedWork: () => hasActiveUnsavedWork(),
-      stopConfirmTitle: 'Stop Media Converter?',
-      stopConfirmMessage: 'Transcoding is active. Stopping the worker will lose progress.',
+      stopConfirmTitle: 'Stop My Local App?',
+      stopConfirmMessage: 'Processing is active. Stopping the worker will lose progress.',
       onBeforeStop: async () => {
         // Optional extra async cleanup or veto (return false to keep worker running)
         return true;

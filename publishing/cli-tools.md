@@ -1,7 +1,7 @@
 ---
 url: https://jetpack-desktop.github.io/publishing/cli-tools.md
 description: >-
-  Reference for the console jetpack developer CLI (init, env, i18n, mcp,
+  Reference for the console jetpack developer CLI (init, update, env, i18n, mcp,
   codegen, validate, install-local, package) and jetpack-daemon runtime/signing
   flags.
 ---
@@ -10,7 +10,7 @@ description: >-
 
 JetPack provides two complementary binaries, both built together by `make release-daemon` and included in every release bundle (`JetPack.app/Contents/MacOS/` on macOS, `JetPack-windows-x64.zip` on Windows, and `JetPack-linux-x64.tar.gz` on Linux):
 
-* **`jetpack`** (`crates/jetpack-cli`) — Standalone console developer CLI for scaffolding AI-ready two-environment projects, validating DevEnv/ProdEnv manifests, running the local MCP server (`stdio`), generating TypeScript opcode contracts, and driving local installs/packaging.
+* **`jetpack`** (`crates/jetpack-cli`) — Standalone console developer CLI for scaffolding AI-ready two-environment projects, upgrading project SDKs (`jetpack update`), validating DevEnv/ProdEnv manifests, running the local MCP server (`stdio`), generating TypeScript opcode contracts, and automating OCI packaging + ORAS publishing (`jetpack package`). Interactive CLI output uses cross-platform ANSI colors and `[OK]`/`[INFO]`/`[WARN]`/`[ERR]` badges (honoring `NO_COLOR`, `CLICOLOR=0`, `TERM=dumb`, and piped non-TTY streams), while `jetpack mcp` keeps `stdout` strictly pure JSON-RPC.
 * **`jetpack-daemon`** (`crates/jetpack-daemon`) — Native system-tray orchestrator and catalog operator binary.
 
 ## Console Developer CLI (`jetpack`)
@@ -25,6 +25,27 @@ jetpack init ./workers/my-ocr-worker --app-id com.acme.my-ocr-worker --template 
 
 # Fullstack TypeScript (@jetpack-desktop/client) + Python worker starter with custom DevEnv ID
 jetpack init ./apps/my-ai-app --app-id com.acme.my-ai-app --dev-app-id com.dev.my-ai-app --template fullstack
+```
+
+### `jetpack update [path] [--check] [--dry-run] [--skip-install] [--sdk-version <semver>]`
+
+Upgrades and migrates an existing JetPack worker or fullstack project to the target SDK release cleanly without modifying user application logic (`worker.py` or `src/*.ts`):
+
+* Upgrades `@jetpack-desktop/client` in `package.json` (`dependencies` / `devDependencies`), `jetpack-sdk` in `pyproject.toml`, and `jetpack-sdk` inside `app.toml` (`python_env.requirements`), preserving extras (such as `[msgpack]`), environment markers, and converting SemVer prereleases (e.g., `0.1.4-rc.2`) to valid PEP 440 syntax (`0.1.4rc2`) when writing Python manifests.
+* **Strict no-downgrade & local pin protection**: Newer SemVer/PEP 440 pins (including `>=0.1.4rc2`, `==0.2.0`, `~=0.1.4`, `^0.1.4-rc.2`) and non-registry specifiers (`file:`, `link:`, `workspace:`, `git+`, `http://`, `https://`, `.tgz`, `@ file://...`) are never overwritten or downgraded—even when running from a `0.1.1` dev build or an older `--sdk-version`. When a newer or local pin is preserved, `jetpack update` emits an explicit `[WARN]` message and skips redundant `npm install` / `uv sync` invocations for that ecosystem.
+* **Non-destructive `package.json` updates**: Preserves existing `package.json` top-level and nested key ordering (`preserve_order`) and preserves all existing non-empty user/project `scripts` (such as `"dev": "vite"`, `"build": "tsc --noEmit && vite build"`, or custom `--strict` flags on `codegen`/`i18n:check`). Missing or empty standard JetPack scripts are inserted automatically, and legacy pre-`jetpack update` `sdk:update` commands are migrated to `"jetpack update ."`.
+* Non-destructively provisions missing DevEnv/ProdEnv files (`app.dev.toml`, `.env.development`, `.env.production`) without overwriting existing ones.
+* Refreshes `AGENTS.md`, regular-file mirror `CLAUDE.md`, `.cursor/rules/jetpack.mdc`, and `.agents/skills/*/SKILL.md`.
+* Automatically re-runs AST-based TypeScript opcode codegen (`src/jetpack-env.d.ts` or `jetpack-env.d.ts`) whenever `worker.py` exists.
+* Runs `npm install` (when `package.json` has dependencies and no newer/local `@jetpack-desktop/client` pin is preserved) and `uv sync --upgrade-package jetpack-sdk` (with `pip` fallback, when no newer/local `jetpack-sdk` pin is preserved) unless `--skip-install`, `--check`, or `--dry-run` is set.
+* `--check`: Checks whether any file updates or contract regenerations are pending and exits with code `2` (zero disk writes).
+* `--dry-run`: Previews planned updates without writing files or running package installers.
+* `--sdk-version <semver>`: Targets a specific SemVer release instead of the CLI's compiled SDK version.
+
+```bash
+jetpack update .
+jetpack update ./apps/my-ai-app --check
+jetpack update ./apps/my-ai-app --dry-run
 ```
 
 ### `jetpack env <init|check>`
@@ -57,12 +78,12 @@ jetpack i18n sync . --prune
 
 ### Unified Developer `npm` Scripts (`package.json`)
 
-Every project scaffolded by `jetpack init` or `jetpack-daemon --init-app` (both `python` and `fullstack` templates) includes a cross-platform `package.json` runnable identically on macOS, Linux, and Windows (`cmd.exe` / PowerShell):
+Every project scaffolded by `jetpack init`, `jetpack-daemon --init-app`, or migrated with `jetpack update` (both `python` and `fullstack` templates) includes a cross-platform `package.json` runnable identically on macOS, Linux, and Windows (`cmd.exe` / PowerShell):
 
 | Script | Underlying Command | Purpose |
 | :--- | :--- | :--- |
 | `npm run sdk:install` | Cross-platform `uv sync` (or `pip install -e .`) + `npm install` (in `fullstack`) | Install Python and TypeScript SDK dependencies. |
-| `npm run sdk:update` | `uv sync --upgrade-package jetpack-sdk` + `npm update @jetpack-desktop/client` (in `fullstack`) | Upgrade JetPack worker and frontend SDKs. |
+| `npm run sdk:update` | `jetpack update .` | Upgrade JetPack SDKs, scripts, AI rules/skills, and opcode contracts in place. |
 | `npm run validate` | `jetpack validate --env dev` | Validate merged DevEnv (`app.toml` + `app.dev.toml`). |
 | `npm run validate:prod` | `jetpack validate --env prod` | Validate strict ProdEnv (`app.toml` only). |
 | `npm run env:check` | `jetpack env check` | Verify DevEnv/ProdEnv parity and non-colliding `package.id`. |
@@ -73,7 +94,7 @@ Every project scaffolded by `jetpack init` or `jetpack-daemon --init-app` (both 
 | `npm run install:local` | `jetpack install-local . --env dev` | Install DevEnv worker into local user-space CAS without spoofing collisions. |
 | `npm run dev` | `jetpack validate --env dev && jetpack install-local . --env dev` *(+ `typecheck` in fullstack)* | Validate and refresh local DevEnv install during iteration. |
 | `npm run build` | `jetpack validate --env prod` *(+ `typecheck` in fullstack)* | Verify production manifest and types before packaging. |
-| `npm run package` | `jetpack validate --env prod && jetpack package . --out dist/oci` | Build ProdEnv OCI Image Layout v1.0.0 bundle (stripping `app.dev.toml` and `.env*`). |
+| `npm run package` | `jetpack validate --env prod && jetpack package . --out dist/oci --no-push` | Build a local ProdEnv OCI Image Layout v1.0.0 bundle and `publishing.json` preview (or pass `<version>` directly to `jetpack package` to bump, push via ORAS, and verify). |
 
 ### `jetpack mcp`
 
@@ -112,9 +133,28 @@ jetpack validate ./workers/my-ocr-worker/app.toml --env prod
 
 Delegates to `jetpack-daemon --install-local-app <path> --env <dev|prod>` to package and install a local developer worker (including any built `ui/` static directory) directly into `<root>/blobs/sha256/` and `<root>/apps/<app-id>/<version>/` in unverified developer mode (`is_verified = false`, restricted to `127.0.0.1` / `localhost`). Defaults `path` to `.` and automatically selects `dev` when `app.dev.toml` is present (unless `--env prod` is explicitly passed).
 
-### `jetpack package [path] --out <bundle_dir> [--oci-ref <ref>] [--env <prod|dev>]`
+### `jetpack package [<version>] [path] [--version <semver>] [--path <dir>] [--out <dir>] [--oci-ref <ref>] [--launch-url <url>] [--poster-url <url>] [--allowed-origin <origin>]... [--category <cat>] [--icon-svg <svg|path>] [--coming-soon] [--release-notes <md>] [--catalog <path|url>] [--no-push] [--force] [--allow-existing-version]`
 
-Delegates to `jetpack-daemon --package-app` to package a validated project—alongside its built `ui/` static frontend (`ui/index.html`, `ui/assets/*`) if present—into an OCI Image Layout v1.0.0 bundle (defaults to `--env prod`; automatically excluding `app.dev.toml`, `.env`, `.env.*`, `AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.agents/`, `jetpack-env.d.ts`, `node_modules/`, `target/`, `.git/`, `.venv/`, `__pycache__/`, symlinks, and secret files). Defaults `path` to `.`.
+End-to-end version-driven release pipeline for JetPack Store applications (also backwards-compatible with `jetpack package [path] --out <bundle_dir>`):
+
+1. **Consistency & SemVer Bump Check**: Compares versions across `app.toml`, `package.json`, `pyproject.toml`, `--catalog` / cached or signed Store catalog, and `<project>/.jetpack/versions.json`. Fails immediately with a clear message if project files disagree (when no explicit target version is supplied) or if the target version is not strictly higher than already published versions.
+2. **Formatting-Preserving Version Propagation**: Updates `package.version` in `app.toml` (preserving TOML comments and structure via `toml_edit`), `package.json`, `pyproject.toml`, and the OCI reference tag (`--oci-ref`).
+3. **Pre-Publish Validation & Bundle Creation**: Runs manifest, DevEnv/ProdEnv parity, and `locales/*.json` i18n checks, then invokes `jetpack-daemon --package-app --json` to build an OCI Image Layout v1.0.0 bundle (default `./dist/oci`; excluding `app.dev.toml`, `.env*`, `publishing.json`, `.jetpack/`, AI files, build caches, and secrets).
+4. **Store Submission Payload (`publishing.json`)**: Writes a complete, validated `CatalogAppEntry` (including `launch_url`, `poster_url`, `allowed_origins`, `category`, `icon_svg`, `coming_soon`, `platform_install_sizes`, and SemVer-sorted `versions[]` history) to `<project>/publishing.json`. `publishing.json` is strictly an **output artifact** to send to JetPack maintainers (e.g. via PR to `jetpack-desktop/releases`) so the release appears in the JetPack Store; CLI logic never reads it back.
+5. **Automated ORAS Push & Digest Verification**: Unless `--no-push` is passed, invokes `oras cp --from-oci-layout <bundle>:<tag> <oci_ref>`, verifies the live remote digest via `oras manifest fetch --descriptor <oci_ref>` equals `manifest_sha256`, and only then records the release in `<project>/.jetpack/versions.json`.
+
+```bash
+# Release v0.2.0, propagate versions, validate, write publishing.json, push & verify via ORAS
+jetpack package 0.2.0 ./apps/my-ai-app \
+  --oci-ref ghcr.io/your-org/my-ai-app \
+  --launch-url https://app.your-org.com \
+  --poster-url https://app.your-org.com/poster.webp \
+  --category ai-vision \
+  --release-notes "Initial public release"
+
+# Build locally without pushing to a registry (useful in CI before oras login or for dry local checks)
+jetpack package 0.2.0 . --out ./dist/oci --oci-ref ghcr.io/your-org/my-ai-app:0.2.0 --no-push --force
+```
 
 ***
 
@@ -159,19 +199,29 @@ jetpack-daemon --install-local-app ./workers/my-ocr-worker --env dev
 * Still strictly blocks official `SignedAppCatalog` IDs (`APP_SPOOFING_DETECTED`) whenever the effective ID matches the signed catalog.
 * Displays the app with an `Unverified` badge in Control Center (`[UNVERIFIED / LOCAL DEV]` in the system tray menu), automatically discovers `<root>/apps/<app-id>/<version>/ui/index.html` for `/apps/<app-id>/`, and restricts WebSocket origins to `127.0.0.1` / `localhost`.
 
-### `--package-app <source_dir> --out <bundle_dir> [--oci-ref <ref>] [--env <prod|dev>]`
+### `--package-app <source_dir> --out <bundle_dir> [--oci-ref <ref>] [--env <prod|dev>] [Catalog Flags] [--json]`
 
-Packages a validated worker directory (including optional `ui/` static assets served dynamically at `/apps/<app-id>/`) into an ORAS-compatible **OCI Image Layout v1.0.0** directory (`index.json` with `org.opencontainers.image.ref.name`, defaulting to `--env prod`) and prints `manifest_sha256`, the `oras cp --from-oci-layout` push command, `oras manifest fetch --descriptor` digest check, and a `CatalogAppEntry` JSON snippet (including computed `install_size_bytes`, `install_size_approximate`, and mapped `models` disclosures from `app.toml`):
+Packages a validated worker directory (including optional `ui/` static assets served dynamically at `/apps/<app-id>/`) into an ORAS-compatible **OCI Image Layout v1.0.0** directory (`index.json` with `org.opencontainers.image.ref.name`, defaulting to `--env prod`) and outputs `manifest_sha256`, the `oras cp --from-oci-layout` push command, `oras manifest fetch --descriptor` digest check, and a complete `CatalogAppEntry` JSON payload (including `launch_url`, `poster_url`, `allowed_origins`, `category`, `icon_svg`, `coming_soon`, per-architecture `platform_install_sizes`, `install_size_bytes`, `install_size_approximate`, `models` disclosures from `app.toml`, and SemVer-sorted `versions[]` history):
+
+Optional catalog flags supported by `--package-app`:
+
+* `--launch-url <url>` / `--poster-url <url>` / `--allowed-origin <origin>` (repeatable; defaults to deriving the origin from `--launch-url` when omitted)
+* `--category <media|ai-audio|ai-vision|utilities>` / `--icon-svg <svg_or_path>` / `--coming-soon`
+* `--release-notes <text>` / `--versions-file <json_path>` (prior `CatalogAppVersionEntry` array)
+* `--require-public-catalog-safety` (`--strict-catalog`) — Reject placeholder origins or non-HTTPS `launch_url`/`allowed_origins` in Store builds
+* `--json` — Emit the structured `PackagedOciBundleOutput` JSON directly to `stdout`
 
 ```bash
 jetpack-daemon \
   --package-app ./workers/my-ocr-worker \
   --out ./dist/my-ocr-worker-oci \
   --oci-ref ghcr.io/your-org/my-ocr-worker:0.1.0 \
+  --launch-url https://ocr.your-org.com \
+  --category ai-vision \
   --env prod
 ```
 
-Automatically strips `app.dev.toml`, `.env`, `.env.*`, `*.key`, `*.pem`, `*.secret`, `jetpack-root-signing*`, `node_modules/`, `target/`, `.git/`, `.venv/`, `__pycache__/`, and symlinks so local development overrides, build caches, secrets, and unsafe links cannot leak into published layers.
+Automatically strips `app.dev.toml`, `.env`, `.env.*`, `publishing.json`, `.jetpack/`, `*.key`, `*.pem`, `*.secret`, `jetpack-root-signing*`, `node_modules/`, `target/`, `.git/`, `.venv/`, `__pycache__/`, and symlinks so local development overrides, Store submission payloads, version ledgers, build caches, secrets, and unsafe links cannot leak into published layers.
 
 ## Catalog Operator Commands
 
@@ -213,7 +263,6 @@ jetpack-daemon --sign-catalog ./catalog.signed.json --key ~/.secrets/jetpack-roo
 | :--- | :--- |
 | `--version, -V` | Print the compiled `jetpack-daemon` semantic version and exit cleanly. |
 | `--headless` | Run `jetpack-daemon` without a desktop system tray icon (CI / server). |
-| `--seed-core-apps` | Package and pre-install curated core workers from `examples/` (e.g., slim release bundle `examples/ffmpeg-media-converter`, excluding `.venv`, `__pycache__`, `tests`, and media files) into CAS and `<root>/apps/`. |
 | `--export-diagnostics [--out <path>]` | Collect a sanitized `.zip` diagnostic bundle (`diagnostics.json` + redacted `daemon.log` tail) and write it to `<path>` or `<root>/logs/jetpack-diagnostics-<timestamp>.zip`. |
 | `--print-hardware-profile` | Probe CPU topology, RAM/unified memory, and GPUs (`NVML`, `Vulkan`, `DX12`, `Metal`). |
 | `--list-paired-clients` | List approved origins and client UUIDs stored in `paired_clients.db`. |

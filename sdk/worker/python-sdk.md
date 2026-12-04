@@ -21,11 +21,13 @@ uv add jetpack-sdk
 pip install jetpack-sdk
 
 # Optional C-extension MsgPack acceleration
-pip install "jetpack-sdk[msgpack]"
+# Or upgrade an existing JetPack project (pyproject.toml, app.toml [python_env], scripts, and codegen):
+jetpack update .
 ```
 
 * **Zero Mandatory Dependencies**: `jetpack-sdk` works out-of-the-box with zero third-party packages using its built-in pure-Python MsgPack codec (`sdks/python/jetpack_sdk/framing.py`). Installing the optional `msgpack` extra accelerates large header encoding/decoding when desired.
 * **Offline Daemon Embedding**: When `jetpack-daemon` provisions `[python_env]` inside an end-user sandbox (`crates/jetpack-daemon/src/python.rs`), it automatically materializes the embedded `jetpack-sdk` wheel/module into `<app_dir>/.venv` offline without requiring PyPI network access.
+* **In-Place SDK Upgrades (`jetpack update`)**: Run `jetpack update .` (or `npm run sdk:update`) inside any scaffolded or existing project directory to upgrade `jetpack-sdk` in `pyproject.toml` and `app.toml` `[python_env].requirements`, refresh AI rules/skills, regenerate `jetpack-env.d.ts`, and sync dependencies (`uv sync` / `pip`).
 
 ## 1. Connecting via `JetPackClient`
 
@@ -64,7 +66,7 @@ with JetPackClient() as client:
 
 ## 2. Zero-Copy `memoryview` Buffer Processing
 
-Avoid intermediate `bytes` copies or JSON encoding when processing tensors, audio chunks, or image frames. Wrap `frame.payload` in Python's `memoryview` (inspired by `examples/gpu-tensor-worker/worker.py`):
+Avoid intermediate `bytes` copies or JSON encoding when processing tensors, audio chunks, or image frames. Wrap `frame.payload` directly in Python's `memoryview`:
 
 ```python
 import array

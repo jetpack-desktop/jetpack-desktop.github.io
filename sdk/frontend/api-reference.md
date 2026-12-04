@@ -12,6 +12,8 @@ This page documents both the high-level TypeScript SDK (`@jetpack-desktop/client
 
 ```bash
 npm install @jetpack-desktop/client
+# Or upgrade an existing JetPack project in place:
+jetpack update .
 ```
 
 ## High-Level SDK: `JetPackAppClient<TOpcodes>` (`@jetpack-desktop/client`)
@@ -188,7 +190,7 @@ export type LogSourceFilter = 'all' | 'daemon' | 'worker';
 export interface LogEntry {
   timestamp_ms: number;
   level: LogLevel;
-  source: string; // "daemon" or app_id (e.g. "io.jetpack.media-converter")
+  source: string; // "daemon" or app_id (e.g. "com.acme.my-app")
   message: string;
 }
 
@@ -379,7 +381,7 @@ export interface CatalogEstimateSizesResponse {
 | `launch_app(appId, resetVolumes?, onProgress?)` | `Promise<AppLaunchOkResponse>` | Starts sandboxed worker (`resetVolumes` forces fresh `rfd` folder prompts). Optional `onProgress` receives `app.launch.progress` events (`runtime_download`, `runtime_extract`, `uv_bootstrap`, `python_standalone`, `uv_sync`, `sandbox_launch`) while remaining compatible with 1- and 2-argument calls. |
 | `reset_app_volumes(appId, volumeName?)` | `Promise<AppVolumesResetOkResponse>` | Clears persisted `authorized_volumes` entries in `paired_clients.db`. |
 | `clear_app_cache(appId)` | `Promise<AppClearCacheOkResponse>` | Loopback Control-Center-only (`127.0.0.1` / `localhost`, rejecting non-Control-Center origins with `APP_MANAGEMENT_ORIGIN_FORBIDDEN` and active workers with `APP_IS_RUNNING`). Removes `<appdata_root>/<app_id>`, recreates an empty `0o700` directory on Unix, and clears `authorized_volumes` rows without touching mounted host folders or application bundles. |
-| `uninstall_app(appId, removeCache?)` | `Promise<AppUninstallOkResponse>` | Loopback Control-Center-only (`APP_MANAGEMENT_ORIGIN_FORBIDDEN` / `APP_IS_RUNNING`). Removes all installed bundle directories for `appId` under `<apps_dir>`, and when `removeCache` is `true`, also removes `<appdata_root>/<app_id>` and clears `authorized_volumes` rows. Never deletes mounted host folders, `.core-apps-seeded`, shared blobs, or shared runtimes. |
+| `uninstall_app(appId, removeCache?)` | `Promise<AppUninstallOkResponse>` | Loopback Control-Center-only (`APP_MANAGEMENT_ORIGIN_FORBIDDEN` / `APP_IS_RUNNING`). Removes all installed bundle directories for `appId` under `<apps_dir>`, and when `removeCache` is `true`, also removes `<appdata_root>/<app_id>` and clears `authorized_volumes` rows. Never deletes mounted host folders, shared blobs, or shared runtimes. |
 | `terminate_app(appIdOrJobId)` | `Promise<AppTerminateOkResponse>` | Terminates a running job and its OS sandbox. |
 | `list_paired_clients()` | `Promise<PairedClientSummary[]>` | Lists paired browser clients from `paired_clients.db`. |
 | `revoke_client(clientId?, origin?)` | `Promise<ClientRevokeOkResponse>` | Revokes paired client access. |
