@@ -105,7 +105,7 @@ When an `app.toml` declares `[python_env]`, `jetpack-daemon` (`crates/jetpack-da
 * `UV_CACHE_DIR=<root>/cache/uv` (mode `0700`) shares downloaded wheels across all apps using `UV_LINK_MODE=clone` (macOS APFS) or `UV_LINK_MODE=hardlink` (Linux/Windows).
 * If `[python_env].uv_lock_sha256` is specified, `<app_dir>/uv.lock` is SHA-256 verified before invoking `uv --locked`.
 * While bootstrapping portable `uv` via HTTP, `PythonProvisioner` inspects `reqwest::Response::content_length()` to stream byte-level `uv_bootstrap` progress (`downloaded_bytes`, `total_bytes`, `percent`) and emits `python_standalone` and `uv_sync` stage updates over `app.pull.progress` and `app.launch.progress`.
-* Upon completion, `<app_dir>/.venv/.jetpack-provisioned.json` is written so subsequent launches skip redundant provisioning (**Fast Replay**).
+* Upon completion, `<app_dir>/.venv/.jetpack-provisioned.json` is written so subsequent launches skip redundant provisioning (**Fast Replay**). `PythonProvisioner` and `WindowsSandboxRunner` also embed and self-repair `jetpack_proxy_bridge.py` + `jetpack_proxy_bootstrap.pth` in `.venv` and existing standalone `site-packages` so proxy tunneling and Windows `AppContainer` `os.mkdir(..., 0o700)` / `tempfile.TemporaryDirectory()` DACL inheritance work transparently without touching worker code.
 
 ### Hardware-Aware Backend Resolution (`PythonComputeBackend`)
 

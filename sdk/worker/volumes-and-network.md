@@ -64,7 +64,7 @@ network_allowlist = [
 
 ### Using the Proxy in Python Workers
 
-`jetpack-daemon` automatically injects `JETPACK_PROXY_ENDPOINT`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `JETPACK_PROXY_TCP_TARGET` inside the sandboxed process environment, along with `JETPACK_PROXY_PIPE` (`\\.\pipe\jetpack-proxy-<job_id>` on Windows `AppContainer`) and `JETPACK_PROXY_UDS` (`<workspace>/proxy.sock` on Linux `bwrap --unshare-net`). On Windows and Linux, `PythonProvisioner` embeds a zero-dependency `jetpack_proxy_bridge.py` + `jetpack_proxy_bootstrap.pth` hook directly into `<app_dir>/.venv`'s `site-packages` (automatically installed and self-repaired even on cache hits), so standard libraries (`urllib`, `requests`, `httpx`, `pooch`, `rembg`, `huggingface_hub`) continue using standard `HTTP_PROXY` / `HTTPS_PROXY` URLs while all proxy sockets transparently traverse the sandbox Named Pipe or Unix Domain Socket. `jetpack_sdk.JetPackClient` also exposes `client.proxy_endpoint`:
+`jetpack-daemon` automatically injects `JETPACK_PROXY_ENDPOINT`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `JETPACK_PROXY_TCP_TARGET` inside the sandboxed process environment, along with `JETPACK_PROXY_PIPE` (`\\.\pipe\jetpack-proxy-<job_id>` on Windows `AppContainer`) and `JETPACK_PROXY_UDS` (`<workspace>/proxy.sock` on Linux `bwrap --unshare-net`). On Windows and Linux, `PythonProvisioner` and `WindowsSandboxRunner` embed and self-repair the zero-dependency `jetpack_proxy_bridge.py` + `jetpack_proxy_bootstrap.pth` bootstrap inside `.venv` and existing standalone `site-packages` directories, so standard libraries (`urllib`, `requests`, `httpx`, `pooch`, `rembg`, `huggingface_hub`) continue using standard `HTTP_PROXY` / `HTTPS_PROXY` URLs while all proxy sockets transparently traverse the sandbox Named Pipe or Unix Domain Socket. `jetpack_sdk.JetPackClient` also exposes `client.proxy_endpoint`:
 
 ```python
 import urllib.request
@@ -101,7 +101,7 @@ network_allowlist = ["preset:huggingface"]
 When `model_cache = true`:
 
 * `jetpack-daemon` prepares `<root>/cache/models` (with `0o700` permissions on Unix) plus `huggingface/` and `torch/` subdirectories and mounts `<root>/cache/models` **read-write** into the OS sandbox (Seatbelt, AppContainer NTFS ACL, or `bwrap` + Landlock).
-* The worker environment receives `JETPACK_MODEL_CACHE_DIR=<root>/cache/models`, `HF_HOME=<root>/cache/models/huggingface`, and `TORCH_HOME=<root>/cache/models/torch`.
+* The worker environment receives `JETPACK_MODEL_CACHE_DIR=<root>/cache/models`, `HF_HOME=<root>/cache/models/huggingface`, and `TORCH_HOME=<root>/cache/models/torch`. On Windows `AppContainer`, `jetpack_proxy_bootstrap.pth` automatically preserves parent NTFS DACL inheritance during `tempfile.TemporaryDirectory()` and `os.mkdir(..., 0o700)` calls (such as `huggingface_hub` symlink checks) inside cache and workspace folders.
 * When `model_cache = false` (the default), `<root>/cache/models` remains inaccessible under the sandbox default-deny policy and these variables are not injected.
 
 ## 4. Isolated Persistent App Home (`JETPACK_APP_HOME` / `APP_HOME`)
