@@ -109,14 +109,20 @@ When an `app.toml` declares `[python_env]`, `jetpack-daemon` (`crates/jetpack-da
 
 ### Hardware-Aware Backend Resolution (`PythonComputeBackend`)
 
-Combining `HardwareProfile` (`004-hardware-discovery`), `[hardware].accelerators`, and `[permissions].gpu_access`, the daemon automatically selects the optimal wheel index:
+Combining `HardwareProfile` (`hardware-discovery` with discrete-first ranking and DXGI dedicated VRAM / NVML NVSMI fallback), `[hardware].accelerators`, and `[permissions].gpu_access`, the daemon evaluates every adapter in `HardwareProfile.gpus` and deterministically selects the highest-priority compatible discrete GPU (`!is_unified_memory`, `cuda` > `mps` > `rocm` > `cpu`, breaking ties by VRAM descending) rather than inspecting only `gpus[0]`:
 
 | Host Hardware & Manifest | Selected Backend | Default PyTorch Wheel Index (or `[python_env.backend_indexes]`) |
 | :--- | :--- | :--- |
-| NVIDIA GPU (`NVML`) + `"cuda"` + `gpu_access = true` | `cuda` | `https://download.pytorch.org/whl/cu124` |
+| NVIDIA GPU (`NVML` / PCI `0x10DE`) + `"cuda"` + `gpu_access = true` | `cuda` | `https://download.pytorch.org/whl/cu132` (`--index-strategy unsafe-best-match`) |
 | Apple Silicon (`Metal`) + `"metal"` / `"mps"` / `"mlx"` + `gpu_access = true` | `mps` | Standard PyPI native `darwin/arm64` wheels |
-| AMD GPU + `"rocm"` + `gpu_access = true` | `rocm` | `https://download.pytorch.org/whl/rocm6.2` |
+| AMD GPU + `"rocm"` + `gpu_access = true` | `rocm` | `https://download.pytorch.org/whl/rocm6.2` (`--index-strategy unsafe-best-match`) |
 | No matching GPU or `gpu_access = false` | `cpu` | `https://download.pytorch.org/whl/cpu` |
+
+Key provisioning guarantees in `crates/jetpack-daemon/src/python.rs`:
+
+* **Cross-Platform `uv.lock` CPU Remediation**: After verifying `uv_lock_sha256` and running `uv sync --locked`, if `compute_backend` is `cuda` or `rocm` on `windows/amd64` or `linux/amd64` and `uv.lock` pinned PyPI/CPU-only `torch`/`torchvision`/`torchaudio` wheels (`files.pythonhosted.org`, `pypi.org`, or `whl/cpu`), `PythonProvisioner` logs a warning and automatically runs a targeted `uv pip install --reinstall-package` against the active GPU index using the exact locked package versions (`--index-strategy unsafe-best-match`).
+* **Post-Provisioning `.dist-info` Verification & Cache Upgrade**: Before writing `.jetpack-provisioned.json` (and on cache hits), `PythonProvisioner` verifies `site-packages/torch-*.dist-info/METADATA` (and CUDA shared libraries) so CPU-only `torch` fails loudly instead of silently writing a `cuda` receipt. Prior `cpu` receipts are also automatically invalidated and re-provisioned whenever a compatible discrete GPU becomes available.
+* **Injected GPU Environment Variables**: When `gpu_access = true`, `sandbox::inject_job_env` injects `JETPACK_COMPUTE_BACKEND`, `JETPACK_GPU_NAME`, `JETPACK_GPU_VENDOR`, `JETPACK_GPU_VRAM_MB`, `JETPACK_GPU_IS_DISCRETE`, and for CUDA defaults `CUDA_DEVICE_ORDER=PCI_BUS_ID` plus `CUDA_CACHE_PATH=<workspace>/.nv/ComputeCache`. When `gpu_access = false`, the sandbox strips all `JETPACK_GPU_*` variables and forces `JETPACK_COMPUTE_BACKEND=cpu` + `CUDA_VISIBLE_DEVICES=""`.
 
 You can override any backend index per app in `app.toml`:
 
@@ -128,7 +134,7 @@ uv_lock_sha256 = "428843fd0e0da23463920ba9aa0191a39f32a47b02e97a936c974ba996b4b9
 isolated = true
 
 [python_env.backend_indexes]
-cuda = "https://download.pytorch.org/whl/cu124"
+cuda = "https://download.pytorch.org/whl/cu132"
 rocm = "https://download.pytorch.org/whl/rocm6.2"
 cpu = "https://download.pytorch.org/whl/cpu"
 ```

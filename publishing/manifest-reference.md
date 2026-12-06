@@ -80,7 +80,7 @@ requirements = ["jetpack-sdk"]
 isolated = true
 
 [python_env.backend_indexes]
-cuda = "https://download.pytorch.org/whl/cu124"
+cuda = "https://download.pytorch.org/whl/cu132"
 cpu = "https://download.pytorch.org/whl/cpu"
 
 [services.preprocessor]
