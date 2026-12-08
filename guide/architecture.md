@@ -41,7 +41,7 @@ JetPack separates untrusted browser code, security enforcement, and heavy native
 +-----------------------------------------------------------------------------+
 | Tier 3: Sandboxed Native Workers                                            |
 |   - Windows: AppContainer (Low Integrity SID) + NTFS ACLs + Job Object      |
-|   - macOS:   Seatbelt (deny default) + gated AGXDeviceUserClient (Metal)    |
+|   - macOS:   Seatbelt (deny default) + gated Metal / CoreML ANE GPU access   |
 |   - Linux:   Bubblewrap (CLONE_NEWNET, pivot_root) + Landlock LSM           |
 |   - Runtimes: standalone Python (uv), ffmpeg, llama.cpp, custom binaries    |
 +-----------------------------------------------------------------------------+
