@@ -79,9 +79,10 @@ requirements = ["jetpack-sdk"]
 # uv_lock_sha256 = "428843fd0e0da23463920ba9aa0191a39f32a47b02e97a936c974ba996b4b98f"
 isolated = true
 
-[python_env.backend_indexes]
-cuda = "https://download.pytorch.org/whl/cu132"
-cpu = "https://download.pytorch.org/whl/cpu"
+# Optional: omit `backend_indexes` unless targeting a private mirror; JetPack selects driver-compatible CUDA/ROCm/CPU indexes automatically.
+# [python_env.backend_indexes]
+# cuda = "https://download.pytorch.org/whl/cu132"
+# cpu = "https://download.pytorch.org/whl/cpu"
 
 [services.preprocessor]
 command = "bin/preprocessor.py"
